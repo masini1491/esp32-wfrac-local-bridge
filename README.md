@@ -6,7 +6,7 @@
 
 Phase 0 的 machine-readable software foundation 已建立於 [`specs/wf-rac-contracts.json`](specs/wf-rac-contracts.json)，僅整理研究 contract，不包含 runtime implementation。
 
-目前 software-only validation 流程為：`specs/wf-rac-contracts.json` → `tools/validate_contracts.py` → `tests/host/test_validate_contracts.py`，並新增 `components/wfrac_protocol/` 的 C++17 CRC16／AirconStat structural framing、basic fixed-state decoder、四個 safe command intents、capability profile decoder、operation-data raw segment parser/classifier、Aircon block serializer、safe query builder、standard Base64 codec 與 generic full AirconStat composer host tests，皆由 GitHub Actions 執行。Python host tests 由 `unittest` gate 執行（數量隨測試演進）；C++ protocol core tests 為 1 個 executable；`CONFIRMED_LOCAL = 0`，hardware/runtime validation 仍為 `HARDWARE_TEST_PENDING`。
+目前 software-only validation 流程為：`specs/wf-rac-contracts.json` → `tools/validate_contracts.py` → `tests/host/test_validate_contracts.py`，並新增 `components/wfrac_protocol/` 的 C++17 CRC16／AirconStat structural framing、basic fixed-state decoder、四個 safe command intents、capability profile decoder、operation-data raw segment parser/classifier、Aircon block serializer、safe query builder、standard Base64 codec 與 generic full AirconStat composer host tests，皆由 GitHub Actions 執行。Python host tests 由 `unittest` gate 執行（數量隨測試演進）；C++ protocol core tests 為 1 個 executable。Machine-readable contract 的 `current_confirmed_local_count = 0` 採較窄的驗證範圍；2026-09-02 Windows PC 的兩個模組觀察另有 [CONFIRMED_LOCAL 證據](docs/references/sources/local-wfrac-pc-validation-2026-09-02.md)。ESP32 runtime 與普遍適用的 hardware validation 仍為 `HARDWARE_TEST_PENDING`。
 
 最小 host validation commands：
 
@@ -49,7 +49,7 @@ Portable operation-data已提供 canonical `0x80` indoor/outdoor network lookup�
 
 Diagnostic firmware 另提供 default-off `WFRAC_PROBE_WEBUI_ENABLED`：embedded WebUI／temporary WPA2 SoftAP，只由 explicit bounded POST 觸發一次 APSTA connect 與 read-only getDeviceInfo，共用原 one-shot executor。需本地 unique AP passphrase，預設空值 fail closed；STA／WF-RAC inputs 不寫 NVS、不回顯／log，HTTPS 仍需 explicit PEM trust，不自動降級。詳細安全邊界見 [security](docs/security.md)。狀態為 **COMPILE-READY**，不是 production provisioning／hardware validated。[Remote six-cell CI](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/37227175448) 保留原四格 default gates，新增 WebUI-enabled C6／C3 full-link，均 PASS；[host CI](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/37227175431) 含 offline form regression 亦 PASS，tested revision `4b937eaf1a21fc86f3a9575be1431f750ad46554`。`webui.defaults` 是 synthetic compile-only fixture，不得 flash；實機必須另行明確授權並提供本地 unique configuration。本次 firmware network／hardware executions = 0。
 
-本階段只記錄研究、架構、硬體策略、安全與 roadmap。Reference facts 依 `CONFIRMED_UPSTREAM`、`CONFIRMED_LOCAL`、`INFERRED`、`UNKNOWN`、`HARDWARE_TEST_PENDING` 分級。WF-RAC 使用者硬體的 protocol/runtime validation 目前為 `HARDWARE_TEST_PENDING`。
+Reference facts 依 `CONFIRMED_UPSTREAM`、`CONFIRMED_LOCAL`、`INFERRED`、`UNKNOWN`、`HARDWARE_TEST_PENDING` 分級。Windows PC 對兩個實體模組的 HTTP 讀取及一次寫入接受與模組回報屬於限定範圍的 `CONFIRMED_LOCAL`；命令接受與模組回報不能證明空調實際動作。ESP32 runtime 與普遍適用的硬體驗證仍為 `HARDWARE_TEST_PENDING`。
 
 ## 開發方式與專案規模
 
@@ -63,18 +63,18 @@ AI 產生的程式、研究整理與設計建議不會直接視為完成品；�
 
 ### 專案規模
 
-依目前 repository files 的 physical lines 統計如下：
+以下統計 Git revision `7604a577b5b7c4aee2f8a3e1883471e86c1a908d` 的 tracked blobs，以 Python `bytes.splitlines()` 計算 physical lines：
 
 | 分類 | Physical lines |
 | --- | ---: |
-| Firmware（components、ESP-IDF projects） | 5860 |
-| 開發／驗證工具（tools、tests、GitHub Actions） | 5322 |
-| Machine-readable protocol/spec contracts（specs） | 406 |
-| 技術文件（README、AGENTS、docs） | 946 |
+| Firmware（components、firmware、idf_compile_smoke） | 6164 |
+| 開發／驗證工具（tools、tests、.github/workflows） | 14056 |
+| Machine-readable protocol/spec contracts（specs） | 440 |
+| 技術文件（README、AGENTS、docs） | 1123 |
 | 其他必要 tracked project files（.gitignore、.gitattributes） | 33 |
-| **合計** | **12567** |
+| **合計** | **21816** |
 
-以上依 tracked Git content 統計實體行數（physical lines），包含空白與註解；不包含 TASKS／BACKLOG coordination、evidence staging、第三方函式庫、downloaded dependencies、build／cache 與 generated artifacts。Firmware 包含 portable components、ESP-IDF adapters 與 diagnostic source，不代表已完成 network runtime 或 hardware validation。
+以 `git ls-tree -r --name-only <revision>` 列出路徑，分別用 `git show <revision>:<path>` 取得 blob；按表列路徑前綴分類並累計 `len(blob.splitlines())`。此 snapshot 包含空白與註解，排除 TASKS／BACKLOG coordination、evidence staging、未列分類及未追蹤的 dependencies、build／cache 與 generated artifacts。後續 revision 應重新計算。Firmware 包含 portable components、ESP-IDF adapters 與 diagnostic source，不代表已完成 network runtime 或 hardware validation。
 
 ## License
 
