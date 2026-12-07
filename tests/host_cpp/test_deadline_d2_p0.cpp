@@ -293,8 +293,10 @@ void register_tests() {
   });
   add("D2/B overflow scheme evidence requires an established transport", [] {
     for (bool established : {false,true}) {
-      Response out; Probe p(out, established?std::vector<Step>{{Op::connect_dispatch,0},{Op::handshake,0},{Op::receive,1,Hint::ok,cl()}}:
-                            std::vector<Step>{{Op::connect_dispatch,0},{Op::receive,1,Hint::ok,cl()}},10,2);
+      std::vector<Step> steps{{Op::connect_dispatch,0}};
+      if (established) steps.push_back({Op::handshake,0});
+      steps.push_back({Op::receive,1,Hint::ok,cl()});
+      Response out; Probe p(out, std::move(steps),10,2);
       p.verify_identity(); p.io(Op::connect_dispatch);
       if (established) p.io(Op::handshake);
       p.io(Op::receive); p.finish();
@@ -401,9 +403,10 @@ void register_tests() {
   });
   add("D2/D HTTP HTTPS preserve hostname and logical TLS identity", [] {
     for (Scheme scheme : {Scheme::http,Scheme::https}) {
-      Response out; Probe p(out, scheme==Scheme::https?
-        std::vector<Step>{{Op::connect_dispatch,1},{Op::handshake,1},{Op::receive,1,Hint::ok,cl()}}:
-        std::vector<Step>{{Op::connect_dispatch,1},{Op::receive,1,Hint::ok,cl()}});
+      std::vector<Step> steps{{Op::connect_dispatch,1}};
+      if (scheme==Scheme::https) steps.push_back({Op::handshake,1});
+      steps.push_back({Op::receive,1,Hint::ok,cl()});
+      Response out; Probe p(out, std::move(steps));
       p.identity.scheme=scheme; require(p.verify_identity(), "both schemes supported in fake");
       p.io(Op::connect_dispatch); if (scheme==Scheme::https) p.io(Op::handshake);
       p.io(Op::receive); p.finish();
