@@ -2,6 +2,11 @@
 
 > **Current Hot coordination only.** Completed work is preserved in Git/PR history rather than retained as executable Hot tasks.
 
-## EMPTY
+## Sole Hot — Stage 4 — README evidence-scope and tracked-line counts (P3)
 
-No currently admitted Hot work.
+**Status: ADMITTED / READY FOR SEPARATE USER LAUNCH APPROVAL.** Not launched. Stage 3 / GATEA-D2 remains PARKED / BLOCKED in [BACKLOG.md](BACKLOG.md); its formal closure is no longer a prerequisite for this independent documentation stage. No WSL requirement for Stage 4.
+
+- **Goal / scope:** Update `README.md` to distinguish 2026-09-02 Windows PC local `CONFIRMED_LOCAL` observations (two real modules, sanitized evidence in `docs/references/sources/local-wfrac-pc-validation-2026-09-02.md`) from ESP32 runtime, physical HVAC actuation and universal `HARDWARE_TEST_PENDING`. Do **not** alter `specs/wf-rac-contracts.json` `current_confirmed_local_count=0` merely because PC evidence exists; it explicitly represents narrower machine-validation scope. Reproduce README tracked physical-line categorization and exclusions at the exact Stage 4 Git revision; health audit reported prior 12,567 → computed 13,690 at its audited revision (Firmware 6120 / tools+tests+workflow 6137 / contracts 440 / technical docs 960 / other 33), but **recompute** at Stage 4 because tracked content may change. Prefer reproducible/documented formula over evergreen totals; minimize new tooling. Host contract/doc links + `git diff --check`; no hardware.
+- **Current evidence:** [2026-09-02 PC evidence](docs/references/sources/local-wfrac-pc-validation-2026-09-02.md); host CI run [41411601443](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/41411601443) tested `2f2b4bed8ce555551f21871605220c89757af696` only. Neither establishes ESP-IDF compile/runtime or hardware acceptance. Re-read current README, source evidence and relevant contract before editing.
+- **Execution boundary:** Codex documentation-only implementation after separate user launch; only `README.md` for implementation, plus authorized completion bookkeeping in `TASKS.md` / `BACKLOG.md` if needed. No WSL troubleshooting, Namespace A3, Stage 3 resumption, ESP-IDF runtime, hardware/network, source/spec/workflow changes or new tooling. Keep Stage 3 evidence and safety gates unchanged.
+- **Completion:** verify evidence distinctions and links, reproduce tracked-line counts/exclusions from the exact Git tree with revision and method (recompute if changed), run applicable host contract/doc checks and `git diff --check`, and obtain canonical remote diff/read-back. Stage 3 remains unresolved; Stage 4 completion cannot promote Stage 3 evidence or authorize new work.

@@ -5,13 +5,7 @@ Cold coordination only. This surface has **no execution authority**: a Cold item
 ## Committed sequence — current position
 
 - **Stage 3 / `GATEA-D2` — PARKED / BLOCKED.** `PAUSED__WSL_CODEX_LAUNCHER_PREEXEC_BLOCKED`: original Codex WSL launcher and independent raw-receipt prerequisites remain unresolved. Namespace A3 **0/1 consumed**; Gate A `PENDING/UNPROVEN`; Gate B `HOLD`. The completed portable host work does not advance Stage 3. Original Stage 3 contract and D3/D4 history: [TASKS.md@da8e508](https://github.com/masini1491/esp32-wfrac-local-bridge/blob/da8e508f9a475fd5a13c5b638f363c06556e3785/TASKS.md). Restart requires current governance/evidence reconciliation, fresh scope-specific admission and separate launch approval.
-- **Stage 4 — COLD.** Depends on formal Stage 3 closure, fresh evidence/source review, and separate promotion/authorization. Not launched.
-
-## COMMITTED — Stage 4 (COLD; not admitted to execution)
-
-- **Stage 4 — README evidence-scope and tracked-line counts (P3).** Update `README.md` to distinguish 2026-09-02 Windows PC local `CONFIRMED_LOCAL` observations (two real modules, sanitized evidence in `docs/references/sources/local-wfrac-pc-validation-2026-09-02.md`) from ESP32 runtime, physical HVAC actuation and universal `HARDWARE_TEST_PENDING`. Do **not** alter `specs/wf-rac-contracts.json` `current_confirmed_local_count=0` merely because PC evidence exists; it explicitly represents narrower machine-validation scope. Reproduce README tracked physical-line categorization and exclusions at the then-current exact Git tree; health audit reported prior 12,567 → computed 13,690 at its audited revision (Firmware 6120 / tools+tests+workflow 6137 / contracts 440 / technical docs 960 / other 33), but **recompute** at Stage 4 because earlier stages change line counts. Prefer reproducible/documented formula over evergreen totals; minimize new tooling. Host contract/doc links + `git diff --check`; no hardware.
-
-The reported historical tracked-line counts and prior CI evidence remain revision-scoped. Recompute at Stage 4's actual future target revision; no automatic README/spec/source change is allowed now.
+- **Stage 4 — promoted to Sole Hot.** Independent documentation work; Stage 3 closure is no longer a prerequisite (user-authorized resequencing). See [TASKS.md](TASKS.md) for the sole current contract and separate launch gate. Stage 3 remains PARKED / BLOCKED; after its eventual completion, reassess README evidence scope and tracked-line counts against the new revision rather than assuming the Stage 4 snapshot is evergreen.
 
 ## CANDIDATE — Other newly evidenced software-only residuals
 
