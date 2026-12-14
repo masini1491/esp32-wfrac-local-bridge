@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "wfrac_api/time_provider.hpp"
+#include "wfrac_api/firmware_profile.hpp"
 #include "wfrac_protocol/aircon_frame.hpp"
 
 namespace wfrac_api {
@@ -14,6 +15,14 @@ struct ApiClientContext {
   const char* api_version = nullptr;
   const char* device_id = nullptr;
   const char* operator_id = nullptr;
+};
+
+// Inputs are caller-owned and must remain valid during the builder call.
+struct ProfiledApiContext {
+  AccountProfile profile = AccountProfile::unknown;
+  const char* device_id = nullptr;
+  const char* client_operator_id = nullptr;
+  const char* module_mac_address = nullptr;
 };
 
 struct ApiRequestView {
@@ -35,6 +44,17 @@ enum class ApiRequestError {
   size_overflow,
   base64_failure,
 };
+
+ApiRequestError build_profiled_get_device_info_request(const ProfiledApiContext&, ITimeProvider*,
+                                                       wfrac_protocol::MutableByteView, ApiRequestView*);
+ApiRequestError build_profiled_get_aircon_stat_request(const ProfiledApiContext&, const char*, ITimeProvider*,
+                                                       wfrac_protocol::MutableByteView, ApiRequestView*);
+ApiRequestError build_profiled_set_aircon_stat_request(const ProfiledApiContext&, const char*, wfrac_protocol::ByteView,
+                                                       ITimeProvider*, wfrac_protocol::MutableByteView, ApiRequestView*);
+ApiRequestError build_profiled_update_account_info_request(const ProfiledApiContext&, const char*, const char*,
+                                                           ITimeProvider*, wfrac_protocol::MutableByteView, ApiRequestView*);
+ApiRequestError build_profiled_delete_account_info_request(const ProfiledApiContext&, const char*, ITimeProvider*,
+                                                           wfrac_protocol::MutableByteView, ApiRequestView*);
 
 // Caller-supplied strings are required to be valid UTF-8; valid non-ASCII bytes are preserved in JSON output.
 ApiRequestError build_get_device_info_request(const ApiClientContext& context, ITimeProvider* time_provider,

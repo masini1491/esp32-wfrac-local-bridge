@@ -430,6 +430,28 @@ def validate(contract: dict[str, Any]) -> None:
     require(api["method"] == "POST", "api_envelope.method: expected POST")
     require(api["result_semantics"] == "command_specific", "api_envelope.result_semantics: must be command-specific")
     require(api["request_fields"]["contents"]["required"] is False, "api_envelope.contents: must be optional")
+    profile = api.get("profile_aware_requests")
+    require(isinstance(profile, dict), "api_envelope.profile_aware_requests: required object")
+    expected = {
+        "reads": {"profiles": ["v1", "v2", "unknown"], "api_version": "1.0", "operator_id": "client_operator_id"},
+        "v1_writes": {"api_version": "1.0", "operator_id": "client_operator_id", "account_id": "client_operator_id"},
+        "v2_writes": {"api_version": "2.0", "operator_id": "module_mac_address", "account_id": "module_mac_address"},
+        "opemode_location": "top_level_v2_set_only",
+        "unknown_writes": "reject_before_time_sampling",
+        "identities_remain_distinct": True,
+        "automatic_account_lifecycle": False,
+        "runtime_enforcement": False,
+        "hardware_validation": "HARDWARE_TEST_PENDING",
+    }
+    for key, value in expected.items():
+        require(key in profile and type(profile[key]) is type(value) and profile[key] == value,
+                f"api_envelope.profile_aware_requests.{key}: mismatch")
+    require(type(profile.get("v2_set_aircon_stat_opemode")) is int and
+            profile["v2_set_aircon_stat_opemode"] == 0, "profile opemode: expected integer zero")
+    require(contract["identity_and_registration"].get("account_lifecycle_scope") == "legacy_v1",
+            "identity account lifecycle scope mismatch")
+    require(contract["identity_and_registration"].get("v2_shared_account_policy") == "profile_aware_requests",
+            "identity shared account policy mismatch")
 
     identity = contract["identity_and_registration"]
     check_identity_and_registration(identity)
