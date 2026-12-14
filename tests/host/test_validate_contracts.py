@@ -33,6 +33,25 @@ class ContractValidatorTests(unittest.TestCase):
     def test_canonical_contract_is_accepted(self) -> None:
         validate_contracts.validate(copy.deepcopy(self.canonical))
 
+    def test_profiled_binding_rejects_weakened_guards(self) -> None:
+        changes = {
+            "scope": "runtime",
+            "endpoint": "host_only", "bootstrap": "any", "status": "unchecked",
+            "failed_bootstrap": "retain", "failed_status": "retain",
+            "mismatched_status_identity": "accept", "response_length": "unchecked",
+            "identity_storage": "shared", "reads": "mac", "v2_set": "client",
+            "unknown_write": "allow", "v2_write_requires_bootstrap_mac": False,
+            "automatic_dispatch": True, "automatic_registration": True, "legacy_runtime_changed": True,
+            "hardware_validation": "CONFIRMED_LOCAL",
+        }
+        for key, value in changes.items():
+            with self.subTest(key=key):
+                self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({key: value}))
+        self.assert_rejected(lambda c: c["api_envelope"].pop("profiled_device_binding"))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].pop("scope"))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({"automatic_dispatch": 0}))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({"v2_write_requires_bootstrap_mac": 1}))
+
     def test_profiled_status_metadata_guards(self) -> None:
         for key, value in {
             "paths": ["getDeviceInfo"], "model_source": "command",

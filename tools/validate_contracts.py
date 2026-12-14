@@ -430,6 +430,26 @@ def validate(contract: dict[str, Any]) -> None:
     require(api["method"] == "POST", "api_envelope.method: expected POST")
     require(api["result_semantics"] == "command_specific", "api_envelope.result_semantics: must be command-specific")
     require(api["request_fields"]["contents"]["required"] is False, "api_envelope.contents: must be optional")
+    binding = api.get("profiled_device_binding")
+    require(isinstance(binding, dict), "profiled device binding: required object")
+    binding_expected = {
+        "scope": "portable_build_only", "endpoint": "exact_host_and_port",
+        "bootstrap": "transport_success_http_200_result_0",
+        "status": "bootstrap_identity_and_both_crc_required",
+        "failed_bootstrap": "invalidate_bootstrap_and_profile",
+        "failed_status": "invalidate_profile",
+        "mismatched_status_identity": "invalidate_bootstrap",
+        "response_length": "bounded_by_backing_capacity",
+        "identity_storage": "caller_owned_distinct_aircon_id_and_optional_mac",
+        "reads": "client_operator_and_api_1",
+        "v2_set": "bootstrap_mac_api_2_opemode_0",
+        "unknown_write": "reject_before_time_and_output",
+        "v2_write_requires_bootstrap_mac": True, "automatic_dispatch": False, "automatic_registration": False,
+        "legacy_runtime_changed": False, "hardware_validation": "HARDWARE_TEST_PENDING",
+    }
+    for key, value in binding_expected.items():
+        require(key in binding and type(binding[key]) is type(value) and binding[key] == value,
+                f"profiled device binding.{key}: mismatch")
     metadata = api.get("profiled_status_metadata")
     require(isinstance(metadata, dict), "profiled status metadata: required object")
     metadata_expected = {

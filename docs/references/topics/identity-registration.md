@@ -2,9 +2,11 @@
 
 ## V2 共用帳戶
 
+Portable binding 分別保存 caller 提供的 client ID 與 bootstrap 回傳的 airconId／可選 MAC，並要求 status airconId 與 bootstrap 精確一致。這是 PROJECT_POLICY，不是 authentication；不執行註冊或刪除。
+
 [V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。下文自行管理帳戶槽的生命週期限 V1。V2 的更新與刪除指向 App 和其他客戶端共用的模組帳戶。移除單一客戶端時刪除此帳戶可能使所有人失去存取權。不得自動刪除、註冊或遷移。模組 MAC 取自 getDeviceInfo 的 `contents.macAddress`，保留原格式。它不提供身分認證，也不能由特定樣本推定所有 airconId 都等於 MAC。客戶端身分與 deviceId 須分別保留。
 
-Profiled builder 僅序列化 caller 提供的 MAC，不執行帳戶操作，也不驗證該值的取得來源。實際取得與裝置綁定仍待後續整合。
+Portable binding 已提供 opt-in、build-only 的同 endpoint 身分綁定，保守要求 HTTP 200／result 0 與 status airconId 精確相符。MAC 只來自 bootstrap，不由 airconId 推論。caller 關聯不代表 authentication 或 freshness；runtime 取得、派送、控制及註冊仍待後續整合，legacy 路徑不變。
 
 ## Scope
 
