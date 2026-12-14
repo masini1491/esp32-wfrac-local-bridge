@@ -1,5 +1,9 @@
 # Timestamp / Time Architecture
 
+## V2 寫入鎖觀察
+
+[V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。上游使用者在 010/142 捕獲的寫入回應顯示 `updatedBy="local"`、`expires = timestamp + 1 秒`。舊版 60 秒鎖與此觀察均不能當成通用等待常數。不同 deviceId 間的互斥行為為 **UNKNOWN**。維持序列化、有界控制與讀回，不單靠 expires 判斷其他寫入者或授權重送。
+
 ## Scope
 
 R5 canonical time architecture record，涵蓋 WF-RAC timestamp、module clock、timezone、expires、ESP-IDF system time 與 portable TimeProvider boundary；不包含 production runtime implementation。

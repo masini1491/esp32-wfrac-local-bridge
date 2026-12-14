@@ -1,5 +1,9 @@
 # Control request composition
 
+## V2 控制邊界
+
+[V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。V2 的本機 setAirconStat 變化位於 [JSON 外層](api-envelope-discovery.md)，opemode 不寫入 COMMAND 或 RECEIVE。被拒的寫入也可能含狀態框，不能據此判定成功。接受後仍需獨立讀回，不能據此證明實體動作。**INFERRED**：目前證據不足以要求改寫 AirconStat、HTTP/TLS、Device Model 或 Matter，跨韌體相容性仍待驗證。
+
 ## Scope
 
 Control request 的 raw AirconStat representation：single Device Model command intent、latest RECEIVE observation、COMMAND + RECEIVE block composition。這不是 Base64/API envelope、HTTP 或實際 request runtime。

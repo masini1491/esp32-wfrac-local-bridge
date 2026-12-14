@@ -1,5 +1,13 @@
 # Mitsubishi WF-RAC Integration
 
+## Account Management V2
+
+2026-12-14 補充研究。下列版本只用於核對協定事實，後文原有 V1 pin 與本機 010/131 證據仍保留。
+
+- **CONFIRMED_UPSTREAM**（MIT）[模組參考 §2.5、§2.8](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/5db149036bda5b6be37d32a7186b460d255bed04/docs/wf-rac-module-reference.md) 彙整 App 分析、韌體研究及使用者觀察。[整合 manifest](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/5db149036bda5b6be37d32a7186b460d255bed04/custom_components/mitsubishi_wf_rac/manifest.json) 指定 pywfrac 0.1.21，[account.py](https://github.com/blues-sechseck/pywfrac/blob/00670d86b1833f4b93aad0ae689b1a886c0dcd93/src/pywfrac/account.py)（MIT）可核對選版邏輯。§2.5 選版段落寫 getDeviceInfo，同節操作指引卻指向 getAirconStat；§2.8 支持後者。解析前仍須核實各分支實際回應形狀。
+- [2026.12](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/releases/tag/2026.12) 與 [#465](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/issues/465) 記錄更新後控制相容性問題及 WF-RAC 010/142、WF-RAC-HTTPS 033/222 使用者回報。參考表列 WCBN4612L 054/999，但 [2026.12.1](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/releases/tag/2026.12.1) 仍徵求 054 報告。**UNKNOWN**：原廠變更紀錄、個別裝置版本、上游所述單向更新及設定加密的原廠確認。V2 仍為 **HARDWARE_TEST_PENDING**。
+- Domoticz（GPL-3.0）[初版](https://github.com/domoticz/domoticz/commit/c60b9680a13c2ec8ff089e95659053d4300c3b5a) 佐證寫入格式，[後續修正](https://github.com/domoticz/domoticz/commit/6faec9d9bdf3d96ecf890efb0a78b86691876ed5) 推翻以回傳狀態框判定寫入成功的做法。僅引用協定觀察，未採用其重試或識別碼回退策略。詳見 [命令與結果](../topics/api-envelope-discovery.md)。
+
 - Repository：`blues-sechseck/Mitsubishi-WF-RAC-Integration`
 - Revision：`928efd8637bcb346a4945c545ab76733eae6245c`
 - License：MIT

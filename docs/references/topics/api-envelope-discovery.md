@@ -1,5 +1,19 @@
 # API envelope / discovery
 
+## V2 選版與命令差異
+
+[V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。**CONFIRMED_UPSTREAM** 的 App 衍生規則以每台裝置判斷。原始 model number 3（ZT）只看 wireless ≥ 40，其他機型看 MCU 140–199 或 220–299（含端點）。保留原始版本字串、firmType 與機型脈絡。pywfrac 對選用版本無法轉為數字時回退 V1，機型缺失會走 MCU 分支。本專案對缺失、格式異常或未知機型的策略尚未確立，禁止試寫探測。
+
+| 命令 | apiVer | operatorId | 其他欄位 |
+| --- | --- | --- | --- |
+| getDeviceInfo、getAirconStat | `"1.0"` | 客戶端 | deviceId 保持不變 |
+| setAirconStat | `"2.0"` | 模組 MAC | 本機操作在頂層加整數 `opemode=0` |
+| updateAccountInfo、deleteAccountInfo | `"2.0"` | 模組 MAC | contents.accountId 同為模組 MAC，見[共用帳戶](identity-registration.md) |
+
+Domoticz 修正以寫入 result 0 判定接受。格式拒絕例為 20、2、10，忙碌或拒絕例為 1、11、12。2 的意義仍須依命令與版本確認。該來源另報 getAirconStat 回傳 1，與下文 **CONFIRMED_LOCAL** 010/131 的 0 不同。現有 control_verification.cpp 對寫入和讀回均要求 0。讀取相容性 **UNKNOWN**，保留現行判定、CRC 與讀回要求，不做跨版本重送。
+
+現有 specs/wf-rac-contracts.json 的帳戶與封裝規則按 V1 解讀。ApiClientContext 共用 api_version 和 operator_id，builder 缺少 opemode，GetAirconStatContents 缺少型別化韌體資訊。V2 命令選版尚未實作。
+
 ## Scope
 
 WF-RAC local API boundary、handlers、discovery、request serialization 與 command-specific result parsing。
