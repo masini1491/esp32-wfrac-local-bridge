@@ -3,6 +3,7 @@ import importlib.util
 import contextlib
 import io
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -593,6 +594,15 @@ print('SUITE_TMPDIR_EXEC_PASS')
     def test_output_only_package_runs_exact_host_command_despite_collision(self):
         module = ROOT / "tests/host/test_validate_contracts.py"
         before = module.read_bytes()
+        spec = importlib.util.spec_from_file_location("_local_ci_canonical_host_tests", module)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        canonical_tests = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(canonical_tests)
+        self.assertEqual(Path(canonical_tests.__file__).resolve(), module.resolve())
+        self.assertEqual(module.read_bytes(), before)
+        expected_count = unittest.TestLoader().loadTestsFromModule(canonical_tests).countTestCases()
+        self.assertGreater(expected_count, 0)
         _, jobs = ci.contract(ROOT)
         step = next(s for s in jobs["host"]["steps"] if s["name"] == "Run host tests")
         self.assertEqual(step["command"].strip(), "python -m unittest tests.host.test_validate_contracts")
@@ -606,7 +616,8 @@ print('SUITE_TMPDIR_EXEC_PASS')
                                                  "PYTHONDONTWRITEBYTECODE": "1"}):
                 code, log = ci.command(["bash", "-eo", "pipefail", "-c", step["command"]], cwd=work)
             self.assertEqual(code, 0, log)
-            self.assertIn("Ran 76 tests", log)
+            counts = re.findall(r"(?m)^Ran (\d+) tests? in ", log)
+            self.assertEqual(counts, [str(expected_count)], log)
             self.assertIn("OK", log)
             self.assertFalse((work / "tests").is_symlink())
             self.assertFalse((work / "tests/host").is_symlink())
