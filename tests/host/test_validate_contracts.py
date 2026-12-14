@@ -35,6 +35,7 @@ class ContractValidatorTests(unittest.TestCase):
 
     def test_profiled_binding_rejects_weakened_guards(self) -> None:
         changes = {
+            "scope": "runtime",
             "endpoint": "host_only", "bootstrap": "any", "status": "unchecked",
             "failed_bootstrap": "retain", "failed_status": "retain",
             "mismatched_status_identity": "accept", "response_length": "unchecked",
@@ -47,6 +48,9 @@ class ContractValidatorTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({key: value}))
         self.assert_rejected(lambda c: c["api_envelope"].pop("profiled_device_binding"))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].pop("scope"))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({"automatic_dispatch": 0}))
+        self.assert_rejected(lambda c: c["api_envelope"]["profiled_device_binding"].update({"v2_write_requires_bootstrap_mac": 1}))
 
     def test_profiled_status_metadata_guards(self) -> None:
         for key, value in {

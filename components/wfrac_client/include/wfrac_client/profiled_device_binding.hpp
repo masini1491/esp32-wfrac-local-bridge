@@ -52,7 +52,7 @@ class ProfiledDeviceBinding {
     wfrac_api::GetDeviceInfoContents parsed{};
     const auto error = wfrac_api::parse_get_device_info_contents(response.contents_json, aircon_, mac_, &parsed);
     if (error != wfrac_api::ApiResponseError::none) { clear_identity(); return map_parser(error); }
-    bootstrap_ = true; has_mac_ = parsed.has_mac_address; return BindingError::none;
+    aircon_size_ = parsed.aircon_id_size; bootstrap_ = true; has_mac_ = parsed.has_mac_address; return BindingError::none;
   }
   BindingError adopt_status(BindingEndpoint endpoint, wfrac_transport::TransportError transport,
                             int http, wfrac_protocol::ByteView body, std::size_t capacity, BindingScratch scratch) {
@@ -67,8 +67,8 @@ class ProfiledDeviceBinding {
         scratch.firm, scratch.wireless, scratch.mcu, &parsed);
     if (error != wfrac_api::ApiResponseError::none) return map_parser(error);
     if (!parsed.state.has_aircon_id) return BindingError::identity;
-    if (std::strcmp(reinterpret_cast<const char*>(scratch.status_id.data),
-                    reinterpret_cast<const char*>(aircon_.data)) != 0) {
+    if (parsed.state.aircon_id_size != aircon_size_ ||
+        std::memcmp(scratch.status_id.data, aircon_.data, aircon_size_) != 0) {
       clear_identity(); return BindingError::identity;
     }
     profile_ = parsed.decision.profile;
@@ -102,7 +102,7 @@ class ProfiledDeviceBinding {
   void clear_identity() {
     if (aircon_.data && aircon_.size) aircon_.data[0] = 0;
     if (mac_.data && mac_.size) mac_.data[0] = 0;
-    bootstrap_ = false; has_mac_ = false; profile_ = wfrac_api::AccountProfile::unknown;
+    aircon_size_ = 0U; bootstrap_ = false; has_mac_ = false; profile_ = wfrac_api::AccountProfile::unknown;
   }
   bool same_endpoint(BindingEndpoint endpoint) const {
     return initialized_ && endpoint.host && endpoint.port == endpoint_.port &&
@@ -133,6 +133,7 @@ class ProfiledDeviceBinding {
   const char* device_ = nullptr;
   const char* client_ = nullptr;
   wfrac_protocol::MutableByteView aircon_{}, mac_{};
+  std::size_t aircon_size_ = 0U;
   bool initialized_ = false, bootstrap_ = false, has_mac_ = false;
   wfrac_api::AccountProfile profile_ = wfrac_api::AccountProfile::unknown;
 };
