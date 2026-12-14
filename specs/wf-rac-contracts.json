@@ -99,9 +99,23 @@
     "transport_variants": ["HTTP", "HTTPS"],
     "content_type_cannot_be_used_as_the_only_json_parse_gate": true,
     "http_error_body_may_contain_useful_json": true,
-    "result_semantics": "command_specific"
+    "result_semantics": "command_specific",
+    "profile_aware_requests": {
+      "reads": {"profiles": ["v1", "v2", "unknown"], "api_version": "1.0", "operator_id": "client_operator_id"},
+      "v1_writes": {"api_version": "1.0", "operator_id": "client_operator_id", "account_id": "client_operator_id"},
+      "v2_writes": {"api_version": "2.0", "operator_id": "module_mac_address", "account_id": "module_mac_address"},
+      "v2_set_aircon_stat_opemode": 0,
+      "opemode_location": "top_level_v2_set_only",
+      "unknown_writes": "reject_before_time_sampling",
+      "identities_remain_distinct": true,
+      "automatic_account_lifecycle": false,
+      "runtime_enforcement": false,
+      "hardware_validation": "HARDWARE_TEST_PENDING"
+    }
   },
   "identity_and_registration": {
+    "account_lifecycle_scope": "legacy_v1",
+    "v2_shared_account_policy": "profile_aware_requests",
     "distinct_identities": ["MAC Address", "Device ID", "Aircon ID", "Operator ID"],
     "device_id_semantics": {
       "role": "client_side_identifier",

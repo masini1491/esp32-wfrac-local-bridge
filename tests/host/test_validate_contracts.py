@@ -33,6 +33,26 @@ class ContractValidatorTests(unittest.TestCase):
     def test_canonical_contract_is_accepted(self) -> None:
         validate_contracts.validate(copy.deepcopy(self.canonical))
 
+    def test_profile_policy_rejects_missing_and_contradictory_values(self) -> None:
+        changes = [
+            ("reads", {"api_version": "2.0"}),
+            ("v1_writes", {"operator_id": "module_mac_address"}),
+            ("v2_writes", {"account_id": "client_operator_id"}),
+            ("v2_set_aircon_stat_opemode", False),
+            ("v2_set_aircon_stat_opemode", "0"),
+            ("opemode_location", "contents"),
+            ("unknown_writes", "allow"),
+            ("identities_remain_distinct", False),
+            ("automatic_account_lifecycle", True),
+            ("runtime_enforcement", True),
+        ]
+        for key, value in changes:
+            with self.subTest(key=key, value=value):
+                self.assert_rejected(lambda c: c["api_envelope"]["profile_aware_requests"].update({key: value}))
+        self.assert_rejected(lambda c: c["api_envelope"].pop("profile_aware_requests"))
+        self.assert_rejected(lambda c: c["identity_and_registration"].update({"account_lifecycle_scope": "all"}))
+        self.assert_rejected(lambda c: c["identity_and_registration"].pop("v2_shared_account_policy"))
+
     def test_horizontal_receive_observation_does_not_admit_control(self) -> None:
         fields = {
             item["canonical_name"]: item

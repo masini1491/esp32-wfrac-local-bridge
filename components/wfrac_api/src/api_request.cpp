@@ -125,7 +125,7 @@ bool append_literal_size(const char* literal, std::size_t* total) {
 }
 
 bool calculate_size(RequestKind kind, const ApiClientContext& context, const char* aircon_id, const char* timezone,
-                    int64_t timestamp, std::size_t base64_size, std::size_t* total) {
+                    int64_t timestamp, std::size_t base64_size, std::size_t* total, bool v2_set) {
   std::size_t api_version_size = 0;
   std::size_t device_id_size = 0;
   std::size_t operator_id_size = 0;
@@ -147,6 +147,7 @@ bool calculate_size(RequestKind kind, const ApiClientContext& context, const cha
       !append_literal_size("\",\"timestamp\":", &size) || !append_size(positive_decimal_size(timestamp), &size)) {
     return false;
   }
+  if (v2_set && !append_literal_size(",\"opemode\":0", &size)) return false;
   if (kind == RequestKind::get_device_info) {
     if (!append_literal_size("}", &size)) return false;
   } else if (kind == RequestKind::get_aircon_stat) {
@@ -234,7 +235,7 @@ ApiRequestError validate_time(ITimeProvider* provider, TimeSample* sample) {
 
 ApiRequestError build_request(RequestKind kind, const ApiClientContext& context, const char* aircon_id, const char* timezone,
                               wfrac_protocol::ByteView raw_aircon_stat, ITimeProvider* time_provider,
-                              wfrac_protocol::MutableByteView output, ApiRequestView* request) {
+                              wfrac_protocol::MutableByteView output, ApiRequestView* request, bool v2_set = false) {
   reset_request(request);
   const ApiRequestError context_error = validate_context(context, time_provider, output, request);
   if (context_error != ApiRequestError::none) return context_error;
@@ -262,7 +263,7 @@ ApiRequestError build_request(RequestKind kind, const ApiClientContext& context,
   if (time_error != ApiRequestError::none) return time_error;
 
   std::size_t required_size = 0;
-  if (!calculate_size(kind, context, aircon_id, timezone, sample.unix_seconds, base64_size, &required_size)) {
+  if (!calculate_size(kind, context, aircon_id, timezone, sample.unix_seconds, base64_size, &required_size, v2_set)) {
     return ApiRequestError::size_overflow;
   }
   if (required_size > output.size) return ApiRequestError::output_too_small;
@@ -278,6 +279,7 @@ ApiRequestError build_request(RequestKind kind, const ApiClientContext& context,
   append_escaped(context.operator_id, output.data, &cursor);
   append_literal("\",\"timestamp\":", output.data, &cursor);
   append_positive_decimal(sample.unix_seconds, output.data, &cursor);
+  if (v2_set) append_literal(",\"opemode\":0", output.data, &cursor);
   if (kind == RequestKind::get_device_info) {
     append_literal("}", output.data, &cursor);
   } else if (kind == RequestKind::get_aircon_stat) {
@@ -320,6 +322,44 @@ ApiRequestError build_request(RequestKind kind, const ApiClientContext& context,
 }
 
 }  // namespace
+
+namespace {
+ApiRequestError build_profiled(RequestKind kind, const ProfiledApiContext& context, const char* aircon_id,
+                               const char* timezone, wfrac_protocol::ByteView raw, ITimeProvider* time,
+                               wfrac_protocol::MutableByteView output, ApiRequestView* request) {
+  reset_request(request);
+  const bool read = kind == RequestKind::get_device_info || kind == RequestKind::get_aircon_stat;
+  if (context.profile != AccountProfile::unknown && context.profile != AccountProfile::v1 &&
+      context.profile != AccountProfile::v2) return ApiRequestError::invalid_argument;
+  if (!read && context.profile == AccountProfile::unknown) return ApiRequestError::invalid_argument;
+  const bool v2 = !read && context.profile == AccountProfile::v2;
+  const ApiClientContext legacy{v2 ? "2.0" : "1.0", context.device_id,
+                                v2 ? context.module_mac_address : context.client_operator_id};
+  return build_request(kind, legacy, aircon_id, timezone, raw, time, output, request,
+                       v2 && kind == RequestKind::set_aircon_stat);
+}
+}  // namespace
+
+ApiRequestError build_profiled_get_device_info_request(const ProfiledApiContext& c, ITimeProvider* t,
+                                                       wfrac_protocol::MutableByteView o, ApiRequestView* r) {
+  return build_profiled(RequestKind::get_device_info, c, nullptr, nullptr, {}, t, o, r);
+}
+ApiRequestError build_profiled_get_aircon_stat_request(const ProfiledApiContext& c, const char* id, ITimeProvider* t,
+                                                       wfrac_protocol::MutableByteView o, ApiRequestView* r) {
+  return build_profiled(RequestKind::get_aircon_stat, c, id, nullptr, {}, t, o, r);
+}
+ApiRequestError build_profiled_set_aircon_stat_request(const ProfiledApiContext& c, const char* id,
+    wfrac_protocol::ByteView raw, ITimeProvider* t, wfrac_protocol::MutableByteView o, ApiRequestView* r) {
+  return build_profiled(RequestKind::set_aircon_stat, c, id, nullptr, raw, t, o, r);
+}
+ApiRequestError build_profiled_update_account_info_request(const ProfiledApiContext& c, const char* id, const char* zone,
+    ITimeProvider* t, wfrac_protocol::MutableByteView o, ApiRequestView* r) {
+  return build_profiled(RequestKind::update_account_info, c, id, zone, {}, t, o, r);
+}
+ApiRequestError build_profiled_delete_account_info_request(const ProfiledApiContext& c, const char* id,
+    ITimeProvider* t, wfrac_protocol::MutableByteView o, ApiRequestView* r) {
+  return build_profiled(RequestKind::delete_account_info, c, id, nullptr, {}, t, o, r);
+}
 
 ApiRequestError build_get_device_info_request(const ApiClientContext& context, ITimeProvider* time_provider,
                                               wfrac_protocol::MutableByteView output, ApiRequestView* request) {

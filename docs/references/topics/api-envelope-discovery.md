@@ -14,7 +14,7 @@
 
 Domoticz 修正以寫入 result 0 判定接受。格式拒絕例為 20、2、10，忙碌或拒絕例為 1、11、12。2 的意義仍須依命令與版本確認。該來源另報 getAirconStat 回傳 1，與下文 **CONFIRMED_LOCAL** 010/131 的 0 不同。現有 control_verification.cpp 對寫入和讀回均要求 0。讀取相容性 **UNKNOWN**，保留現行判定、CRC 與讀回要求，不做跨版本重送。
 
-現有 specs/wf-rac-contracts.json 的帳戶與封裝規則按 V1 解讀。ApiClientContext 共用 api_version 和 operator_id，builder 缺少 opemode，GetAirconStatContents 缺少型別化韌體資訊。V2 命令選版尚未實作。
+既有 ApiClientContext 與 builder 維持 legacy 行為。新的 ProfiledApiContext 接受 caller 提供的 typed profile，讀取使用 V1 封裝，V2 寫入使用模組 MAC，僅 set 的頂層加入整數 opemode 0。UNKNOWN 寫入在取樣時間前拒絕。這是 PROJECT_POLICY，不是 runtime 授權或硬體接受證據。GetAirconStatContents 的韌體解析與 caller 綁定仍待後續工作；machine-readable 原有帳戶與封裝規則限 legacy/V1。
 
 ## Scope
 
