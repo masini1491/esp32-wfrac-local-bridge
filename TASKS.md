@@ -2,11 +2,6 @@
 
 > **Current Hot coordination only.** Completed work is preserved in Git/PR history rather than retained as executable Hot tasks.
 
-## Sole Hot — WFRAC-V2-R1 — firmware compatibility evidence reconciliation
+## EMPTY
 
-**Status: ADMITTED / READY FOR DOCUMENTATION HANDOFF.** User authorized V2 compatibility research; ChatGPT source review is staged in [evidence/inbox/wfrac-account-v2-firmware-review-20261214.md](evidence/inbox/wfrac-account-v2-firmware-review-20261214.md). Codex canonical documentation reconciliation requires the bounded launch below; no implementation or hardware launch is implied. Stage 3 remains PARKED / BLOCKED.
-
-- **Goal:** Reconcile the pinned upstream V2 evidence with the current V1 research/contract and identify the minimum software compatibility gaps. Do not repeat completed broad research; verify material source claims and unresolved contradictions at the cited exact revisions. Keep manufacturer facts, upstream code/app/firmware/user-report evidence, inference and project-local validation separate.
-- **Codex scope (documentation only, separate launch):** Update existing `docs/references/sources/mitsubishi-wf-rac-integration.md` and directly affected topics `identity-registration.md`, `api-envelope-discovery.md`, `request-composition.md`, `timestamp-time.md` under `docs/references/topics/`; adjust reference index only if routing genuinely requires it. Preserve prior pinned V1 provenance; record V2 per-command envelope, version/profile rules, shared-account deletion hazard, read/write result-code conflict, lock observation and unknowns. Existing machine-readable contract and implementation stay unchanged; explicitly identify any resulting V1-scope gap rather than silently treating V2 as implemented. No copied upstream code or private device IDs.
-- **Validation / exit:** Check source pointers/revision/license/evidence labels, topic routing and links, no contradiction with existing V1 evidence or current contract scope, `git diff --check`, applicable offline contract validator, and canonical remote diff/read-back if a separately authorized Codex launch commits/pushes. Reconcile staging after canonical absorption; ChatGPT handles queue closure. Return a bounded next-stage proposal for typed firmware/profile and request/response changes; no automatic admission or implementation of adjacent work.
-- **STOP / exclusions:** No source/spec/test/workflow changes, WSL, Stage 3 restart, actual Wi-Fi/HTTP/TLS, firmware download/update/downgrade, registration/delete, hardware, credentials, Matter runtime, or new tooling. Preserve Namespace A3 0/1, Gate A PENDING/UNPROVEN, Gate B HOLD, portable library readiness. Upstream confirmation is not CONFIRMED_LOCAL.
+No currently admitted Hot work.
