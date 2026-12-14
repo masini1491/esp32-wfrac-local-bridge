@@ -430,6 +430,23 @@ def validate(contract: dict[str, Any]) -> None:
     require(api["method"] == "POST", "api_envelope.method: expected POST")
     require(api["result_semantics"] == "command_specific", "api_envelope.result_semantics: must be command-specific")
     require(api["request_fields"]["contents"]["required"] is False, "api_envelope.contents: must be optional")
+    metadata = api.get("profiled_status_metadata")
+    require(isinstance(metadata, dict), "profiled status metadata: required object")
+    metadata_expected = {
+        "paths": ["firmType", "wireless.firmVer", "mcu.firmVer"],
+        "model_source": "crc_valid_receive_state_0_mask_0x7f",
+        "recognized_types": "strings_and_containers_only",
+        "duplicate_recognized_keys": "reject",
+        "missing_or_unusable": "unknown_when_required",
+        "legacy_parser_unchanged": True,
+        "both_crc_required": True,
+        "numeric_coercion": False,
+        "runtime_binding": False,
+        "hardware_validation": "HARDWARE_TEST_PENDING",
+    }
+    for key, value in metadata_expected.items():
+        require(key in metadata and type(metadata[key]) is type(value) and metadata[key] == value,
+                f"profiled status metadata.{key}: mismatch")
     profile = api.get("profile_aware_requests")
     require(isinstance(profile, dict), "api_envelope.profile_aware_requests: required object")
     expected = {

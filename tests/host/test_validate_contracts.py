@@ -33,6 +33,18 @@ class ContractValidatorTests(unittest.TestCase):
     def test_canonical_contract_is_accepted(self) -> None:
         validate_contracts.validate(copy.deepcopy(self.canonical))
 
+    def test_profiled_status_metadata_guards(self) -> None:
+        for key, value in {
+            "paths": ["getDeviceInfo"], "model_source": "command",
+            "recognized_types": "coerce", "duplicate_recognized_keys": "last_wins",
+            "missing_or_unusable": "v1", "legacy_parser_unchanged": False,
+            "both_crc_required": False, "numeric_coercion": True,
+            "runtime_binding": True, "hardware_validation": "CONFIRMED_LOCAL",
+        }.items():
+            with self.subTest(key=key):
+                self.assert_rejected(lambda c: c["api_envelope"]["profiled_status_metadata"].update({key: value}))
+        self.assert_rejected(lambda c: c["api_envelope"].pop("profiled_status_metadata"))
+
     def test_profile_policy_rejects_missing_and_contradictory_values(self) -> None:
         changes = [
             ("reads", {"api_version": "2.0"}),

@@ -100,6 +100,18 @@
     "content_type_cannot_be_used_as_the_only_json_parse_gate": true,
     "http_error_body_may_contain_useful_json": true,
     "result_semantics": "command_specific",
+    "profiled_status_metadata": {
+      "paths": ["firmType", "wireless.firmVer", "mcu.firmVer"],
+      "model_source": "crc_valid_receive_state_0_mask_0x7f",
+      "recognized_types": "strings_and_containers_only",
+      "duplicate_recognized_keys": "reject",
+      "missing_or_unusable": "unknown_when_required",
+      "legacy_parser_unchanged": true,
+      "both_crc_required": true,
+      "numeric_coercion": false,
+      "runtime_binding": false,
+      "hardware_validation": "HARDWARE_TEST_PENDING"
+    },
     "profile_aware_requests": {
       "reads": {"profiles": ["v1", "v2", "unknown"], "api_version": "1.0", "operator_id": "client_operator_id"},
       "v1_writes": {"api_version": "1.0", "operator_id": "client_operator_id", "account_id": "client_operator_id"},
