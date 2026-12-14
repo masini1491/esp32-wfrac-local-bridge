@@ -2,6 +2,8 @@
 
 ## V2 選版與命令差異
 
+**PROJECT_POLICY / INFERRED**：opt-in profiled verifier 由 caller 明確排程一次已確認 scheme 的寫入與有界讀回。寫入派送前撤銷 profile 寫入資格；成功讀回需 HTTP 200、result 0、精確 airconId 與雙 CRC。UNKNOWN 可用於觀測，寫入仍須已知 profile。RuntimeOrchestrator 尚未接入。
+
 **PROJECT_POLICY / INFERRED**：portable per-device binding 僅將 caller 關聯的同 endpoint bootstrap 與 CRC 有效 status 用於 build-only request admission，caller 仍須序列化使用及負責 response 關聯。UNKNOWN 不可建立寫入，V2 必須先取得 bootstrap MAC。此 seam 不派送請求、不提供驗證或硬體接受證據；runtime/control 整合仍待後續階段。
 
 **CONFIRMED_UPSTREAM**：R3-B opt-in status parser 採用 `getAirconStat.contents.firmType`、`wireless.firmVer` 與 `mcu.firmVer`；其中 mcu 可缺失。**PROJECT_POLICY / INFERRED**：認得的欄位型別與重複鍵嚴格拒絕，兩個 CRC 均有效後才從 RECEIVE state 取得 raw model 並交給 R2 policy。legacy parser 行為不變。來源及 §2.5 與 §2.8 的位置衝突見 [source dossier](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。parser 不處理 result gating、取得 MAC 或 caller 綁定，也不代表硬體接受。

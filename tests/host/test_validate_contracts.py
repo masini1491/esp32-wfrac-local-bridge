@@ -33,6 +33,20 @@ class ContractValidatorTests(unittest.TestCase):
     def test_canonical_contract_is_accepted(self) -> None:
         validate_contracts.validate(copy.deepcopy(self.canonical))
 
+    def test_profiled_control_guards(self) -> None:
+        key = "profiled_control_verification"
+        self.assert_rejected(lambda c: c["api_envelope"].pop(key))
+        self.assert_rejected(lambda c: c["api_envelope"].update({key: []}))
+        self.assert_rejected(lambda c: c["api_envelope"][key].update({"extra": False}))
+        for field, value in self.canonical["api_envelope"][key].items():
+            wrong = True if type(value) is int else int(value) if type(value) is bool else "unsafe"
+            with self.subTest(field=field):
+                self.assert_rejected(lambda c: c["api_envelope"][key].pop(field))
+                self.assert_rejected(lambda c: c["api_envelope"][key].update({field: wrong}))
+                if type(value) in (int, bool):
+                    unsafe = not value if type(value) is bool else value + 1
+                    self.assert_rejected(lambda c: c["api_envelope"][key].update({field: unsafe}))
+
     def test_profiled_binding_rejects_weakened_guards(self) -> None:
         changes = {
             "scope": "runtime",

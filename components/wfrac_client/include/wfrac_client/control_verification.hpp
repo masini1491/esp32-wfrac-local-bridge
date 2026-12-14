@@ -5,6 +5,7 @@
 #include "wfrac_api/api_request.hpp"
 #include "wfrac_api/api_response.hpp"
 #include "wfrac_client/request_executor.hpp"
+#include "wfrac_client/profiled_device_binding.hpp"
 #include "wfrac_device_model/device_state.hpp"
 #include "wfrac_device_model/protocol_observation.hpp"
 
@@ -95,5 +96,43 @@ ControlVerificationOutcome perform_post_write_readback(
     wfrac_device_model::DeviceState* state,
     PostWriteVerificationSession* session,
     ControlVerificationReport* report);
+
+// Callers serialize access and keep the binding, immutable host, state and
+// scheme cache alive for the session. Pending ownership must not be shared
+// with legacy verification. Buffers are nonoverlapping and borrowed per call.
+struct ProfiledVerificationSession {
+  ProfiledDeviceBinding* binding = nullptr;
+  wfrac_device_model::DeviceState* state = nullptr;
+  wfrac_transport::SchemeCache* cache = nullptr;
+  BindingEndpoint endpoint{};
+  uint64_t generation = 0;
+  wfrac_transport::SchemeKnowledge scheme{};
+  std::size_t attempts = 0;
+  std::size_t limit = 0;
+};
+
+struct ProfiledVerificationBuffers {
+  wfrac_protocol::MutableByteView request{};
+  wfrac_transport::MutableByteView response{};
+  BindingScratch scratch{};
+};
+
+struct ProfiledVerificationReport {
+  ControlVerificationOutcome outcome = ControlVerificationOutcome::invalid_argument;
+  BindingError error = BindingError::none;
+  wfrac_transport::TransportError transport_error = wfrac_transport::TransportError::none;
+  std::size_t validated_raw_size = 0;
+};
+
+ControlVerificationOutcome begin_profiled_set_aircon_stat_verification(
+    const wfrac_device_model::CommandIntent&, wfrac_protocol::ByteView, ProfiledDeviceBinding&,
+    wfrac_api::ITimeProvider*, const ClientEndpoint&, wfrac_transport::SchemeCache&,
+    wfrac_transport::ITransport&, PostWriteVerificationPolicy, ProfiledVerificationBuffers,
+    wfrac_device_model::DeviceState&, ProfiledVerificationSession&, ProfiledVerificationReport&);
+
+ControlVerificationOutcome perform_profiled_post_write_readback(
+    ProfiledDeviceBinding&, wfrac_api::ITimeProvider*, const ClientEndpoint&,
+    wfrac_transport::SchemeCache&, wfrac_transport::ITransport&, ProfiledVerificationBuffers,
+    wfrac_device_model::DeviceState&, ProfiledVerificationSession&, ProfiledVerificationReport&);
 
 }  // namespace wfrac_client

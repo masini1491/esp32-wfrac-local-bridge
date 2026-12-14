@@ -2,6 +2,8 @@
 
 ## V2 共用帳戶
 
+Opt-in verifier session 綁定原 binding instance、identity generation、端點、DeviceState 與 SchemeCache。caller 須維持物件及 host 生命週期並序列化存取。有效讀回可恢復 profile 資格；V2 仍依賴 bootstrap MAC。此關聯不提供 authentication、實體因果或註冊授權。
+
 Portable binding 分別保存 caller 提供的 client ID 與 bootstrap 回傳的 airconId／可選 MAC，並要求 status airconId 與 bootstrap 精確一致。這是 PROJECT_POLICY，不是 authentication；不執行註冊或刪除。
 
 [V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。下文自行管理帳戶槽的生命週期限 V1。V2 的更新與刪除指向 App 和其他客戶端共用的模組帳戶。移除單一客戶端時刪除此帳戶可能使所有人失去存取權。不得自動刪除、註冊或遷移。模組 MAC 取自 getDeviceInfo 的 `contents.macAddress`，保留原格式。它不提供身分認證，也不能由特定樣本推定所有 airconId 都等於 MAC。客戶端身分與 deviceId 須分別保留。
