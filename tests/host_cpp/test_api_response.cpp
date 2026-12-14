@@ -82,7 +82,60 @@ int main() {
       frame[40] = static_cast<uint8_t>(crc & 0xFFU);
       frame[41] = static_cast<uint8_t>(crc >> 8U);
     };
+    set_model(0x83U);
+    assert(parse(make("\"firmType\":\"WF-RAC\",\"wireless\":{\"firmVer\":\"040\"},\"mcu\":{\"firmVer\":\"131\"}")) == ApiResponseError::none);
+    assert(result.state.frame.command.state[0] != result.state.frame.receive.state[0]);
+    assert(result.decision.metadata.raw_model == 3U && result.decision.profile == AccountProfile::v2);
+    const std::string absent = std::string("{\"airconStat\":\"") + encode(frame) + "\"}";
+    assert(parse(absent) == ApiResponseError::none);
+    assert(!result.has_firm_type && !result.has_wireless && !result.has_mcu);
+    assert(result.firm_type.empty() && result.decision.metadata.wireless.empty() && result.decision.metadata.mcu.empty());
+    assert(result.decision.metadata.has_raw_model && result.decision.metadata.raw_model == 3U);
+    assert(result.decision.profile == AccountProfile::unknown && result.state.frame.receive.crc_valid);
     set_model(1);
+    const std::string good = make("\"firmType\":\"WF-RAC\",\"wireless\":{\"firmVer\":\"010\"},\"mcu\":{\"firmVer\":\"140\"}");
+    auto failure = [&](const std::string& json, ApiResponseError expected, bool legacy_ok,
+                       std::size_t fs = 16U, std::size_t ws = 16U, std::size_t ms = 16U) {
+      assert(parse(good) == ApiResponseError::none);
+      assert(result.decision.profile == AccountProfile::v2);
+      assert(id[0] && firm[0] && wireless[0] && mcu[0]);
+      if (legacy_ok) {
+        std::array<uint8_t, 16> legacy_id{};
+        std::array<uint8_t, 57> legacy_scratch{};
+        std::array<uint8_t, 42> legacy_raw{};
+        GetAirconStatContents legacy{};
+        assert(parse_get_aircon_stat_contents(view(json), {legacy_id.data(), legacy_id.size()},
+            {legacy_scratch.data(), legacy_scratch.size()}, {legacy_raw.data(), legacy_raw.size()}, &legacy) == ApiResponseError::none);
+      }
+      assert(parse_profiled_get_aircon_stat_contents(view(json), {id.data(), id.size()},
+          {scratch.data(), scratch.size()}, {raw.data(), raw.size()}, {firm.data(), fs},
+          {wireless.data(), ws}, {mcu.data(), ms}, &result) == expected);
+      assert(!result.state.has_aircon_id && result.state.raw_aircon_stat_size == 0U);
+      assert(!result.has_firm_type && !result.has_wireless && !result.has_mcu && result.firm_type.empty());
+      assert(!result.decision.metadata.has_raw_model && result.decision.metadata.branch == FirmwareBranch::unknown);
+      assert(result.decision.profile == AccountProfile::unknown);
+      assert(id[0] == 0 && firm[0] == 0 && wireless[0] == 0 && mcu[0] == 0);
+    };
+    failure(make("\"wireless\":{\"firmVer\":true}"), ApiResponseError::invalid_field_type, true);
+    failure(make("\"firmType\":\"WF-RAC\",\"firm\\u0054ype\":\"WF-RAC\""), ApiResponseError::malformed_json, true);
+    failure(good, ApiResponseError::output_too_small, false, 6U);
+    failure(good, ApiResponseError::output_too_small, false, 16U, 3U);
+    failure(good, ApiResponseError::output_too_small, false, 16U, 16U, 3U);
+    failure("{\"airconId\":\"ac1\"}", ApiResponseError::missing_required_field, false);
+    failure("{\"airconStat\":\"AA=A\"}", ApiResponseError::invalid_base64, false);
+    const std::string overdeep = "\"extra\":" + std::string(18U, '[') + "0" + std::string(18U, ']');
+    failure(make(overdeep.c_str()), ApiResponseError::nesting_too_deep, false);
+    std::string malformed = good;
+    malformed.pop_back();
+    failure(malformed, ApiResponseError::malformed_json, false);
+    std::string malformed_utf8 = good;
+    malformed_utf8.insert(malformed_utf8.find("WF-RAC"), 1U, static_cast<char>(0xFF));
+    failure(malformed_utf8, ApiResponseError::malformed_json, false);
+    frame[19] ^= 1U;
+    failure(make("\"firmType\":\"WF-RAC\""), ApiResponseError::crc_mismatch, false);
+    frame[19] ^= 1U; frame[40] ^= 1U;
+    failure(make("\"firmType\":\"WF-RAC\""), ApiResponseError::crc_mismatch, false);
+    frame[40] ^= 1U;
     assert(parse(make("\"firmType\":\"WF-RAC\",\"wireless\":{\"firmVer\":\"010\"},\"mcu\":{\"firmVer\":\"131\"}")) == ApiResponseError::none);
     assert(result.decision.metadata.raw_model == 1 && result.decision.profile == AccountProfile::v1);
     assert(result.firm_type == "WF-RAC" && result.decision.metadata.wireless == "010");
