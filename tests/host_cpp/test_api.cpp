@@ -61,6 +61,78 @@ std::string aircon_stat_base64(const std::string& json) {
 int main() {
   {
     using namespace wfrac_api;
+    FakeTimeProvider time;
+    time.sample = {123, TimeQuality::trusted};
+    std::array<uint8_t, 1024> output{};
+    ApiRequestView request{};
+    const auto raw = valid_aircon_stat();
+    ProfiledApiContext v1{AccountProfile::v1, "device-one", "client-one", nullptr};
+    ProfiledApiContext v2{AccountProfile::v2, "device-two", "client-two", "mac-two"};
+    ProfiledApiContext unknown{AccountProfile::unknown, "device-three", "client-three", nullptr};
+    auto device = [&](const ProfiledApiContext& c) {
+      assert(build_profiled_get_device_info_request(c, &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+      return body_text(request);
+    };
+    auto read = [&](const ProfiledApiContext& c, const char* id) {
+      assert(build_profiled_get_aircon_stat_request(c, id, &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+      return body_text(request);
+    };
+    const std::string v1_device = "{\"apiVer\":\"1.0\",\"command\":\"getDeviceInfo\",\"deviceId\":\"device-one\",\"operatorId\":\"client-one\",\"timestamp\":123}";
+    const std::string v1_read = "{\"apiVer\":\"1.0\",\"command\":\"getAirconStat\",\"deviceId\":\"device-one\",\"operatorId\":\"client-one\",\"timestamp\":123,\"contents\":{\"airconId\":\"aircon-one\"}}";
+    assert(device(v1) == v1_device);
+    assert(read(v1, "aircon-one") == v1_read);
+    assert(device(unknown) == "{\"apiVer\":\"1.0\",\"command\":\"getDeviceInfo\",\"deviceId\":\"device-three\",\"operatorId\":\"client-three\",\"timestamp\":123}");
+    assert(read(unknown, "aircon-three") == "{\"apiVer\":\"1.0\",\"command\":\"getAirconStat\",\"deviceId\":\"device-three\",\"operatorId\":\"client-three\",\"timestamp\":123,\"contents\":{\"airconId\":\"aircon-three\"}}");
+    auto v2_read_without_mac = v2;
+    v2_read_without_mac.module_mac_address = nullptr;
+    assert(device(v2_read_without_mac) == "{\"apiVer\":\"1.0\",\"command\":\"getDeviceInfo\",\"deviceId\":\"device-two\",\"operatorId\":\"client-two\",\"timestamp\":123}");
+    assert(read(v2_read_without_mac, "aircon-two") == "{\"apiVer\":\"1.0\",\"command\":\"getAirconStat\",\"deviceId\":\"device-two\",\"operatorId\":\"client-two\",\"timestamp\":123,\"contents\":{\"airconId\":\"aircon-two\"}}");
+    assert(build_profiled_update_account_info_request(v1, "aircon-one", "UTC", &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    const std::string v1_write = "{\"apiVer\":\"1.0\",\"command\":\"updateAccountInfo\",\"deviceId\":\"device-one\",\"operatorId\":\"client-one\",\"timestamp\":123,\"contents\":{\"accountId\":\"client-one\",\"airconId\":\"aircon-one\",\"remote\":0,\"timezone\":\"UTC\"}}";
+    assert(body_text(request) == v1_write);
+    assert(build_profiled_delete_account_info_request(v2, "aircon-two", &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    assert(body_text(request) == "{\"apiVer\":\"2.0\",\"command\":\"deleteAccountInfo\",\"deviceId\":\"device-two\",\"operatorId\":\"mac-two\",\"timestamp\":123,\"contents\":{\"accountId\":\"mac-two\",\"airconId\":\"aircon-two\"}}");
+    assert(build_profiled_update_account_info_request(v1, "aircon-one", "UTC", &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    assert(body_text(request) == v1_write);
+    assert(device(v1) == v1_device);
+    assert(read(v1, "aircon-one") == v1_read);
+
+    auto rejected = [&](ProfiledApiContext context, int kind) {
+      output.fill(0xA5);
+      request = {"stale", {output.data(), 1U}, 1, TimeQuality::trusted};
+      const auto calls = time.calls;
+      ApiRequestError error = ApiRequestError::none;
+      switch (kind) {
+        case 0: error = build_profiled_get_device_info_request(context, &time, {output.data(), output.size()}, &request); break;
+        case 1: error = build_profiled_get_aircon_stat_request(context, "aircon-one", &time, {output.data(), output.size()}, &request); break;
+        case 2: error = build_profiled_set_aircon_stat_request(context, "aircon-one", {raw.data(), raw.size()}, &time, {output.data(), output.size()}, &request); break;
+        case 3: error = build_profiled_update_account_info_request(context, "aircon-one", "UTC", &time, {output.data(), output.size()}, &request); break;
+        case 4: error = build_profiled_delete_account_info_request(context, "aircon-one", &time, {output.data(), output.size()}, &request); break;
+        default: assert(false);
+      }
+      assert(error == ApiRequestError::invalid_argument);
+      assert(time.calls == calls);
+      assert_reset(request);
+      for (const auto byte : output) assert(byte == 0xA5);
+    };
+    ProfiledApiContext invalid = v1;
+    invalid.profile = static_cast<AccountProfile>(99);
+    for (int kind = 0; kind < 5; ++kind) rejected(invalid, kind);
+    for (const char* client : {static_cast<const char*>(nullptr), "", "\xFF"}) {
+      invalid = v1; invalid.client_operator_id = client;
+      for (int kind = 0; kind < 5; ++kind) rejected(invalid, kind);
+    }
+    v2.client_operator_id = nullptr;
+    assert(build_profiled_set_aircon_stat_request(v2, "aircon-two", {raw.data(), raw.size()}, &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    assert(body_text(request).find("\"operatorId\":\"mac-two\"") != std::string::npos);
+    assert(build_profiled_update_account_info_request(v2, "aircon-two", "UTC", &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    assert(build_profiled_delete_account_info_request(v2, "aircon-two", &time, {output.data(), output.size()}, &request) == ApiRequestError::none);
+    v1.module_mac_address = "\xFF";
+    assert(device(v1) == v1_device);
+    assert(read(v1, "aircon-one") == v1_read);
+  }
+  {
+    using namespace wfrac_api;
     FakeTimeProvider clock;
     clock.sample = {123, TimeQuality::trusted};
     std::array<uint8_t, 1024> buffer{};
