@@ -2,6 +2,8 @@
 
 ## Account Management V2
 
+**CONFIRMED_UPSTREAM**：固定的 pywfrac [repository.py](https://github.com/blues-sechseck/pywfrac/blob/00670d86b1833f4b93aad0ae689b1a886c0dcd93/src/pywfrac/repository.py)、[models/status.py](https://github.com/blues-sechseck/pywfrac/blob/00670d86b1833f4b93aad0ae689b1a886c0dcd93/src/pywfrac/models/status.py) 與 [parser.py](https://github.com/blues-sechseck/pywfrac/blob/00670d86b1833f4b93aad0ae689b1a886c0dcd93/src/pywfrac/parser.py) 顯示 status contents 的 firmType、wireless.firmVer、mcu.firmVer 與 aircon raw model 路徑。模組參考 §2.5 選版段落與 §2.8／版本表在回應來源敘述上存在衝突。此實作採 status 路徑，保留 MCU 可缺失與 caller 綁定未完成的限制，並非本機硬體證據。
+
 2026-12-14 補充研究。下列版本只用於核對協定事實，後文原有 V1 pin 與本機 010/131 證據仍保留。
 
 - **CONFIRMED_UPSTREAM**（MIT）[模組參考 §2.5、§2.8](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/5db149036bda5b6be37d32a7186b460d255bed04/docs/wf-rac-module-reference.md) 彙整 App 分析、韌體研究及使用者觀察。[整合 manifest](https://github.com/blues-sechseck/Mitsubishi-WF-RAC-Integration/blob/5db149036bda5b6be37d32a7186b460d255bed04/custom_components/mitsubishi_wf_rac/manifest.json) 指定 pywfrac 0.1.21，[account.py](https://github.com/blues-sechseck/pywfrac/blob/00670d86b1833f4b93aad0ae689b1a886c0dcd93/src/pywfrac/account.py)（MIT）可核對選版邏輯。§2.5 選版段落寫 getDeviceInfo，同節操作指引卻指向 getAirconStat；§2.8 支持後者。解析前仍須核實各分支實際回應形狀。

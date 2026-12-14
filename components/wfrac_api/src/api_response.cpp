@@ -646,4 +646,110 @@ ApiResponseError parse_get_aircon_stat_contents(
   return ApiResponseError::none;
 }
 
+namespace {
+ApiResponseError decode_metadata(Span span, wfrac_protocol::MutableByteView buffer, std::string_view* out) {
+  if (buffer.data == nullptr || buffer.size == 0U) return ApiResponseError::output_too_small;
+  if (span.begin == span.end) {
+    buffer.data[0] = 0U;
+    *out = {};
+    return ApiResponseError::none;
+  }
+  std::size_t size = 0U;
+  const ApiResponseError error = decode(span, buffer, &size);
+  if (error == ApiResponseError::none) *out = {reinterpret_cast<const char*>(buffer.data), size};
+  return error;
+}
+
+ApiResponseError parse_firmware_container(Reader& reader, wfrac_protocol::MutableByteView buffer,
+                                          bool* present, std::string_view* revision) {
+  if (!reader.take('{')) return ApiResponseError::invalid_field_type;
+  if (reader.take('}')) return ApiResponseError::none;
+  for (;;) {
+    Span key{};
+    ApiResponseError error = reader.string(&key);
+    if (error != ApiResponseError::none) return error;
+    if (!reader.take(':')) return ApiResponseError::malformed_json;
+    if (decoded_equal(key, "firmVer")) {
+      if (*present) return ApiResponseError::malformed_json;
+      Span value{};
+      error = reader.string(&value);
+      if (error != ApiResponseError::none) return error;
+      error = decode_metadata(value, buffer, revision);
+      if (error != ApiResponseError::none) return error;
+      *present = true;
+    } else {
+      error = reader.value(1);
+      if (error != ApiResponseError::none) return error;
+    }
+    if (reader.take('}')) return ApiResponseError::none;
+    if (!reader.take(',')) return ApiResponseError::malformed_json;
+  }
+}
+}  // namespace
+
+ApiResponseError parse_profiled_get_aircon_stat_contents(
+    wfrac_protocol::ByteView input, wfrac_protocol::MutableByteView aircon_id_output,
+    wfrac_protocol::MutableByteView base64_scratch, wfrac_protocol::MutableByteView raw_aircon_stat_output,
+    wfrac_protocol::MutableByteView firm_type_output, wfrac_protocol::MutableByteView wireless_output,
+    wfrac_protocol::MutableByteView mcu_output, ProfiledAirconStatContents* output) {
+  auto clear = [](wfrac_protocol::MutableByteView buffer) {
+    if (buffer.data != nullptr && buffer.size != 0U) buffer.data[0] = 0U;
+  };
+  auto fail = [&](ApiResponseError error) {
+    clear(aircon_id_output); clear(firm_type_output); clear(wireless_output); clear(mcu_output);
+    if (output != nullptr) *output = {};
+    return error;
+  };
+  fail(ApiResponseError::none);
+  if (output == nullptr || (input.size != 0U && input.data == nullptr)) return fail(ApiResponseError::invalid_argument);
+  ProfiledAirconStatContents parsed{};
+  ApiResponseError error = parse_get_aircon_stat_contents(input, aircon_id_output, base64_scratch,
+                                                          raw_aircon_stat_output, &parsed.state);
+  if (error != ApiResponseError::none) return fail(error);
+  Reader reader(input);
+  if (!reader.take('{')) return fail(ApiResponseError::invalid_field_type);
+  bool wireless_container = false;
+  bool mcu_container = false;
+  if (!reader.take('}')) {
+    for (;;) {
+      Span key{};
+      error = reader.string(&key);
+      if (error != ApiResponseError::none) return fail(error);
+      if (!reader.take(':')) return fail(ApiResponseError::malformed_json);
+      if (decoded_equal(key, "firmType")) {
+        if (parsed.has_firm_type) return fail(ApiResponseError::malformed_json);
+        Span value{};
+        error = reader.string(&value);
+        if (error == ApiResponseError::none) error = decode_metadata(value, firm_type_output, &parsed.firm_type);
+        if (error != ApiResponseError::none) return fail(error);
+        parsed.has_firm_type = true;
+      } else if (decoded_equal(key, "wireless") || decoded_equal(key, "mcu")) {
+        const bool wireless = decoded_equal(key, "wireless");
+        bool& seen = wireless ? wireless_container : mcu_container;
+        if (seen) return fail(ApiResponseError::malformed_json);
+        seen = true;
+        error = parse_firmware_container(reader, wireless ? wireless_output : mcu_output,
+                                         wireless ? &parsed.has_wireless : &parsed.has_mcu,
+                                         wireless ? &parsed.decision.metadata.wireless : &parsed.decision.metadata.mcu);
+        if (error != ApiResponseError::none) return fail(error);
+      } else {
+        error = reader.value(0);
+        if (error != ApiResponseError::none) return fail(error);
+      }
+      if (reader.take('}')) break;
+      if (!reader.take(',')) return fail(ApiResponseError::malformed_json);
+    }
+  }
+  if (!reader.done()) return fail(ApiResponseError::malformed_json);
+  auto& metadata = parsed.decision.metadata;
+  if (parsed.firm_type == "WF-RAC") metadata.branch = FirmwareBranch::wf_rac;
+  else if (parsed.firm_type == "WF-RAC-HTTPS") metadata.branch = FirmwareBranch::wf_rac_https;
+  else if (parsed.firm_type == "WCBN4612L") metadata.branch = FirmwareBranch::wcbn4612l;
+  metadata.has_raw_model = true;
+  metadata.raw_model = parsed.state.frame.receive.state[0] & 0x7FU;
+  parsed.decision = decide_account_profile(metadata);
+  *output = parsed;
+  return ApiResponseError::none;
+}
+
 }  // namespace wfrac_api
