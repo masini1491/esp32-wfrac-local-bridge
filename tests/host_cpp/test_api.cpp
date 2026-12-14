@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "wfrac_api/api_request.hpp"
+#include "wfrac_api/firmware_profile.hpp"
 #include "wfrac_protocol/base64.hpp"
 #include "wfrac_protocol/crc16.hpp"
 
@@ -58,6 +59,56 @@ std::string aircon_stat_base64(const std::string& json) {
 }  // namespace
 
 int main() {
+  {
+    using namespace wfrac_api;
+    using P = AccountProfile;
+    using B = FirmwareBranch;
+    FirmwareMetadata m{B::wf_rac, true, 1, "010", "131"};
+    assert(decide_account_profile(m).profile == P::v1);
+    m.mcu = "142";
+    assert(decide_account_profile(m).profile == P::v2);
+    m.branch = B::wf_rac_https; m.wireless = "033"; m.mcu = "222";
+    assert(decide_account_profile(m).profile == P::v2);
+    m.raw_model = 3; m.wireless = "039"; m.mcu = "222";
+    assert(decide_account_profile(m).profile == P::v1);
+    m.mcu = "100";
+    assert(decide_account_profile(m).profile == P::v1);
+    m.wireless = "040"; m.mcu = {};
+    assert(decide_account_profile(m).profile == P::v2);
+    m.raw_model = 0; m.wireless = {};
+    for (const auto& item : std::array<std::pair<const char*, P>, 8>{{
+             {"139", P::v1}, {"140", P::v2}, {"199", P::v2}, {"200", P::v1},
+             {"219", P::v1}, {"220", P::v2}, {"299", P::v2}, {"300", P::v1}}}) {
+      m.mcu = item.first;
+      assert(decide_account_profile(m).profile == item.second);
+    }
+    m.raw_model = 64; m.mcu = "140";
+    assert(decide_account_profile(m).profile == P::v2);
+    m.branch = B::wcbn4612l; m.wireless = "054"; m.mcu = "999"; m.raw_model = 3;
+    assert(decide_account_profile(m).profile == P::v2);
+    m.raw_model = 1;
+    assert(decide_account_profile(m).profile == P::unknown);
+    m.branch = B::wf_rac; m.wireless = "010"; m.mcu = "142"; m.raw_model = 3;
+    assert(decide_account_profile(m).profile == P::unknown);
+    m.branch = B::unknown;
+    assert(decide_account_profile(m).profile == P::unknown);
+    m.branch = B::wf_rac; m.has_raw_model = false;
+    assert(decide_account_profile(m).profile == P::unknown);
+    m.has_raw_model = true; m.raw_model = 255;
+    assert(decide_account_profile(m).profile == P::unknown);
+    m.raw_model = 1; m.wireless = {};
+    for (const char* invalid : {"", "-1", "+1", " 140", "140 ", "140x", "65536", "000001"}) {
+      m.mcu = invalid;
+      assert(decide_account_profile(m).profile == P::unknown);
+    }
+    m.mcu = "00140";
+    const auto first = decide_account_profile(m);
+    m.mcu = "131";
+    const auto second = decide_account_profile(m);
+    assert(first.profile == P::v2 && first.metadata.mcu == "00140");
+    assert(second.profile == P::v1 && second.metadata.mcu == "131");
+    assert(ProfileDecision{}.profile == P::unknown);
+  }
   {
     FakeTimeProvider time;
     time.sample = {1700000000, wfrac_api::TimeQuality::trusted};

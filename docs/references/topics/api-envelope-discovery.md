@@ -2,7 +2,9 @@
 
 ## V2 選版與命令差異
 
-[V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。**CONFIRMED_UPSTREAM** 的 App 衍生規則以每台裝置判斷。原始 model number 3（ZT）只看 wireless ≥ 40，其他機型看 MCU 140–199 或 220–299（含端點）。保留原始版本字串、firmType 與機型脈絡。pywfrac 對選用版本無法轉為數字時回退 V1，機型缺失會走 MCU 分支。本專案對缺失、格式異常或未知機型的策略尚未確立，禁止試寫探測。
+[V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。**CONFIRMED_UPSTREAM** 的 App 衍生規則以每台裝置判斷。原始 model number 3（ZT）只看 wireless ≥ 40，其他機型看 MCU 140–199 或 220–299（含端點）。保留原始版本字串、firmType 與機型脈絡。pywfrac 對選用版本無法轉為數字時回退 V1，機型缺失會走 MCU 分支。
+
+**PROJECT_POLICY / INFERRED**：portable 型別化 policy 僅對已知 branch、raw model 及有效選用版本作判斷。缺失、未知、格式錯誤或與上游報告 V2 組合矛盾時回傳 UNKNOWN。UNKNOWN 不是可用寫入 profile，現有 caller 尚未接入此判斷，也未建立 runtime 阻擋。不得試寫探測；054/999 按 raw 3 規則得到 V2 不代表硬體接受。
 
 | 命令 | apiVer | operatorId | 其他欄位 |
 | --- | --- | --- | --- |
