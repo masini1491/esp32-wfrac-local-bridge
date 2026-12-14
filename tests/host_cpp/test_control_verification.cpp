@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "wfrac_client/control_verification.hpp"
+#include "wfrac_client/profiled_device_binding.hpp"
 #include "wfrac_protocol/base64.hpp"
 #include "wfrac_protocol/crc16.hpp"
 
@@ -159,6 +160,156 @@ void assert_state_preserved(const wfrac_device_model::DeviceState& actual,
 }  // namespace
 
 int main() {
+  {
+    using namespace wfrac_client;
+    std::array<uint8_t, 32> id{}, mac{}, status_id{}, firm{}, wireless{}, mcu{};
+    std::array<uint8_t, 128> scratch{};
+    std::array<uint8_t, 42> parsed_raw{};
+    std::array<uint8_t, 1024> out{};
+    BindingScratch work{{status_id.data(), status_id.size()}, {scratch.data(), scratch.size()},
+                        {parsed_raw.data(), parsed_raw.size()}, {firm.data(), firm.size()},
+                        {wireless.data(), wireless.size()}, {mcu.data(), mcu.size()}};
+    ProfiledDeviceBinding binding;
+    BindingEndpoint endpoint{"unit.test", 51443};
+    FakeTimeProvider time;
+    assert(binding.initialize(endpoint, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+    wfrac_api::ApiRequestView request{};
+    const auto frame = make_frame(false);
+    out.fill(0xA5);
+    assert(binding.build_set(endpoint, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::invalid_binding);
+    assert(time.calls == 0U && request.path == nullptr && out[0] == 0xA5);
+    const std::string bootstrap = "{\"command\":\"getDeviceInfo\",\"result\":0,\"contents\":{\"airconId\":\"ac\",\"macAddress\":\"mac\"}}";
+    assert(binding.adopt_bootstrap(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap.data()), bootstrap.size()}, bootstrap.size()) == BindingError::none);
+    std::string status = get_response(frame, "ac");
+    status.insert(status.size() - 2U, ",\"firmType\":\"WF-RAC\",\"wireless\":{\"firmVer\":\"010\"},\"mcu\":{\"firmVer\":\"142\"}");
+    assert(binding.adopt_status(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), work) == BindingError::none);
+    assert(binding.profile() == wfrac_api::AccountProfile::v2);
+    assert(binding.build_set(endpoint, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::none);
+    const std::string json(reinterpret_cast<const char*>(request.body.data), request.body.size);
+    assert(json.find("\"operatorId\":\"mac\"") != std::string::npos);
+    assert(json.find("\"opemode\":0") != std::string::npos);
+    assert(binding.adopt_status(endpoint, wfrac_transport::TransportError::timeout, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), work) == BindingError::transport);
+    const auto calls = time.calls; out.fill(0xA5);
+    assert(binding.build_set(endpoint, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::invalid_binding);
+    assert(time.calls == calls && request.path == nullptr && out[0] == 0xA5);
+    assert(binding.build_status({"unit.test", 1}, &time, {out.data(), out.size()}, &request) == BindingError::endpoint_mismatch);
+    auto adopt = [&](const std::string& body) {
+      return binding.adopt_status(endpoint, wfrac_transport::TransportError::none, 200,
+          {reinterpret_cast<const uint8_t*>(body.data()), body.size()}, body.size(), work);
+    };
+    auto restore_profile = [&] {
+      assert(adopt(status) == BindingError::none);
+      assert(binding.profile() == wfrac_api::AccountProfile::v2);
+    };
+    auto blocked = [&] {
+      out.fill(0xA5);
+      request = {"stale", {out.data(), 1}, 1, wfrac_api::TimeQuality::trusted};
+      const auto prior = time.calls;
+      assert(binding.build_set(endpoint, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::invalid_binding);
+      assert(time.calls == prior && request.path == nullptr && request.body.size == 0U);
+      for (auto byte : out) assert(byte == 0xA5);
+    };
+    restore_profile();
+    assert(binding.adopt_status(endpoint, wfrac_transport::TransportError::none, 503,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), work) == BindingError::http);
+    blocked();
+    restore_profile();
+    auto nonzero = status; nonzero.replace(nonzero.find("\"result\":0"), 10U, "\"result\":1");
+    assert(adopt(nonzero) == BindingError::result); blocked();
+    restore_profile();
+    assert(binding.adopt_status(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size() - 1U, work) == BindingError::capacity);
+    blocked();
+    restore_profile();
+    assert(adopt("{") == BindingError::envelope); blocked();
+    restore_profile();
+    assert(adopt("{\"command\":\"wrong\",\"result\":0,\"contents\":{}}") == BindingError::envelope); blocked();
+    restore_profile();
+    assert(adopt("{\"command\":\"getAirconStat\",\"result\":0}") == BindingError::envelope); blocked();
+    restore_profile();
+    assert(adopt(get_response(frame)) == BindingError::identity); blocked();
+    restore_profile();
+    auto broken = frame; broken[19] ^= 1U;
+    assert(adopt(get_response(broken, "ac")) == BindingError::parser); blocked();
+    restore_profile();
+    broken = frame; broken[40] ^= 1U;
+    assert(adopt(get_response(broken, "ac")) == BindingError::parser); blocked();
+    restore_profile();
+    auto short_work = work; short_work.raw.size = 1U;
+    assert(binding.adopt_status(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), short_work) == BindingError::capacity);
+    blocked();
+    restore_profile();
+    assert(adopt(get_response(frame, "other")) == BindingError::identity);
+    assert(!binding.bootstrapped()); blocked();
+    assert(binding.adopt_bootstrap(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap.data()), bootstrap.size()}, bootstrap.size()) == BindingError::none);
+    restore_profile();
+    restore_profile();
+    assert(adopt("{\"command\":\"getAirconStat\",\"result\":0,\"contents\":{\"airconId\":\"ac\",\"airconStat\":\"AA=A\"}}") == BindingError::parser);
+    blocked();
+    restore_profile();
+    assert(binding.adopt_status({"other-host", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), work) == BindingError::endpoint_mismatch);
+    blocked();
+    restore_profile();
+    const std::string unknown_status = get_response(frame, "ac");
+    assert(adopt(unknown_status) == BindingError::none);
+    assert(binding.profile() == wfrac_api::AccountProfile::unknown); blocked();
+    restore_profile();
+    assert(binding.adopt_bootstrap(endpoint, wfrac_transport::TransportError::timeout, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap.data()), bootstrap.size()}, bootstrap.size()) == BindingError::transport);
+    assert(!binding.bootstrapped() && id[0] == 0 && mac[0] == 0); blocked();
+    assert(binding.adopt_bootstrap(endpoint, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap.data()), bootstrap.size()}, bootstrap.size()) == BindingError::none);
+    restore_profile();
+    std::array<uint8_t, 32> id2{}, mac2{};
+    ProfiledDeviceBinding second;
+    assert(second.initialize({"other.test", 51443}, "device2", "client2", {id2.data(), id2.size()}, {mac2.data(), mac2.size()}));
+    const std::string bootstrap2 = "{\"command\":\"getDeviceInfo\",\"result\":0,\"contents\":{\"airconId\":\"ac2\"}}";
+    assert(second.adopt_bootstrap({"other.test", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap2.data()), bootstrap2.size()}, bootstrap2.size()) == BindingError::none);
+    auto status2 = get_response(frame, "ac2");
+    status2.insert(status2.size() - 2U, ",\"firmType\":\"WF-RAC\",\"mcu\":{\"firmVer\":\"131\"}");
+    assert(second.adopt_status({"other.test", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status2.data()), status2.size()}, status2.size(), work) == BindingError::none);
+    assert(second.profile() == wfrac_api::AccountProfile::v1);
+    assert(second.build_set({"other.test", 51443}, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::none);
+    const std::string second_json(reinterpret_cast<const char*>(request.body.data), request.body.size);
+    assert(second_json.find("\"operatorId\":\"client2\"") != std::string::npos);
+    assert(second_json.find("\"deviceId\":\"device2\"") != std::string::npos);
+    assert(second_json.find("\"opemode\"") == std::string::npos);
+    assert(binding.bootstrapped() && binding.profile() == wfrac_api::AccountProfile::v2);
+    assert(binding.build_set(endpoint, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::none);
+    const std::string first_again(reinterpret_cast<const char*>(request.body.data), request.body.size);
+    assert(first_again == json);
+    assert(second.adopt_status({"other.test", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status.data()), status.size()}, status.size(), work) == BindingError::identity);
+    assert(!second.bootstrapped());
+    assert(second.adopt_bootstrap({"other.test", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(bootstrap2.data()), bootstrap2.size()}, bootstrap2.size()) == BindingError::none);
+    auto status2v2 = status2;
+    status2v2.replace(status2v2.find("131"), 3U, "142");
+    assert(second.adopt_status({"other.test", 51443}, wfrac_transport::TransportError::none, 200,
+        {reinterpret_cast<const uint8_t*>(status2v2.data()), status2v2.size()}, status2v2.size(), work) == BindingError::none);
+    assert(second.profile() == wfrac_api::AccountProfile::v2);
+    out.fill(0xA5); const auto before_missing_mac = time.calls;
+    assert(second.build_set({"other.test", 51443}, {frame.data(), frame.size()}, &time, {out.data(), out.size()}, &request) == BindingError::invalid_binding);
+    assert(time.calls == before_missing_mac && request.path == nullptr && out[0] == 0xA5);
+    assert(second.build_status({"other.test", 51443}, &time, {out.data(), out.size()}, &request) == BindingError::none);
+    const std::string read_json(reinterpret_cast<const char*>(request.body.data), request.body.size);
+    assert(read_json.find("\"apiVer\":\"1.0\"") != std::string::npos);
+    assert(read_json.find("\"operatorId\":\"client2\"") != std::string::npos);
+    assert(second.build_device_info({"different.test", 51443}, &time, {out.data(), out.size()}, &request) == BindingError::endpoint_mismatch);
+    assert(second.adopt_bootstrap({"other.test", 51443}, wfrac_transport::TransportError::none, 403,
+        {reinterpret_cast<const uint8_t*>(bootstrap2.data()), bootstrap2.size()}, bootstrap2.size()) == BindingError::http);
+    assert(!second.bootstrapped() && id2[0] == 0 && mac2[0] == 0);
+    binding.reset();
+    assert(!binding.bootstrapped());
+  }
   using wfrac_client::ControlVerificationOutcome;
   const auto on_frame = make_frame(true);
   const auto off_frame = make_frame(false);

@@ -2,6 +2,8 @@
 
 ## V2 選版與命令差異
 
+**PROJECT_POLICY / INFERRED**：portable per-device binding 僅將 caller 關聯的同 endpoint bootstrap 與 CRC 有效 status 用於 build-only request admission，caller 仍須序列化使用及負責 response 關聯。UNKNOWN 不可建立寫入，V2 必須先取得 bootstrap MAC。此 seam 不派送請求、不提供驗證或硬體接受證據；runtime/control 整合仍待後續階段。
+
 **CONFIRMED_UPSTREAM**：R3-B opt-in status parser 採用 `getAirconStat.contents.firmType`、`wireless.firmVer` 與 `mcu.firmVer`；其中 mcu 可缺失。**PROJECT_POLICY / INFERRED**：認得的欄位型別與重複鍵嚴格拒絕，兩個 CRC 均有效後才從 RECEIVE state 取得 raw model 並交給 R2 policy。legacy parser 行為不變。來源及 §2.5 與 §2.8 的位置衝突見 [source dossier](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。parser 不處理 result gating、取得 MAC 或 caller 綁定，也不代表硬體接受。
 
 [V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。**CONFIRMED_UPSTREAM** 的 App 衍生規則以每台裝置判斷。原始 model number 3（ZT）只看 wireless ≥ 40，其他機型看 MCU 140–199 或 220–299（含端點）。保留原始版本字串、firmType 與機型脈絡。pywfrac 對選用版本無法轉為數字時回退 V1，機型缺失會走 MCU 分支。
