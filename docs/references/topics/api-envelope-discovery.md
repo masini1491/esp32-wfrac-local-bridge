@@ -4,13 +4,13 @@
 
 **PROJECT_POLICY / INFERRED**：opt-in profiled verifier 由 caller 明確排程一次已確認 scheme 的寫入與有界讀回。寫入派送前撤銷 profile 寫入資格；成功讀回需 HTTP 200、result 0、精確 airconId 與雙 CRC。UNKNOWN 可用於觀測，寫入仍須已知 profile。RuntimeOrchestrator 尚未接入。
 
-**PROJECT_POLICY / INFERRED**：portable per-device binding 僅將 caller 關聯的同 endpoint bootstrap 與 CRC 有效 status 用於 build-only request admission，caller 仍須序列化使用及負責 response 關聯。UNKNOWN 不可建立寫入，V2 必須先取得 bootstrap MAC。此 seam 不派送請求、不提供驗證或硬體接受證據；runtime/control 整合仍待後續階段。
+**PROJECT_POLICY / INFERRED**：portable per-device binding 將 caller 關聯的同 endpoint bootstrap 與 CRC 有效 status 用於 build-only request admission。獨立的 opt-in verifier 可由 caller 明確派送一次寫入並排程讀回，caller 負責序列化及 response 關聯。UNKNOWN 不可建立寫入，V2 必須先取得 bootstrap MAC。此關聯不提供 authentication 或實體致動證據；R4-C runtime 整合、註冊與硬體驗證仍待後續階段。
 
 **CONFIRMED_UPSTREAM**：R3-B opt-in status parser 採用 `getAirconStat.contents.firmType`、`wireless.firmVer` 與 `mcu.firmVer`；其中 mcu 可缺失。**PROJECT_POLICY / INFERRED**：認得的欄位型別與重複鍵嚴格拒絕，兩個 CRC 均有效後才從 RECEIVE state 取得 raw model 並交給 R2 policy。legacy parser 行為不變。來源及 §2.5 與 §2.8 的位置衝突見 [source dossier](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。parser 不處理 result gating、取得 MAC 或 caller 綁定，也不代表硬體接受。
 
 [V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。**CONFIRMED_UPSTREAM** 的 App 衍生規則以每台裝置判斷。原始 model number 3（ZT）只看 wireless ≥ 40，其他機型看 MCU 140–199 或 220–299（含端點）。保留原始版本字串、firmType 與機型脈絡。pywfrac 對選用版本無法轉為數字時回退 V1，機型缺失會走 MCU 分支。
 
-**PROJECT_POLICY / INFERRED**：portable 型別化 policy 僅對已知 branch、raw model 及有效選用版本作判斷。缺失、未知、格式錯誤或與上游報告 V2 組合矛盾時回傳 UNKNOWN。UNKNOWN 不是可用寫入 profile，現有 caller 尚未接入此判斷，也未建立 runtime 阻擋。不得試寫探測；054/999 按 raw 3 規則得到 V2 不代表硬體接受。
+**PROJECT_POLICY / INFERRED**：portable 型別化 policy 僅對已知 branch、raw model 及有效選用版本作判斷。缺失、未知、格式錯誤或與上游報告 V2 組合矛盾時回傳 UNKNOWN。UNKNOWN 不是可用寫入 profile；opt-in binding 與 verifier 已接入此判斷，legacy caller 及 runtime 維持既有行為。不得試寫探測；054/999 按 raw 3 規則得到 V2 不代表硬體接受。
 
 | 命令 | apiVer | operatorId | 其他欄位 |
 | --- | --- | --- | --- |

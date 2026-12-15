@@ -8,7 +8,7 @@ Portable binding 分別保存 caller 提供的 client ID 與 bootstrap 回傳的
 
 [V2 來源與限制](../sources/mitsubishi-wf-rac-integration.md#account-management-v2)。下文自行管理帳戶槽的生命週期限 V1。V2 的更新與刪除指向 App 和其他客戶端共用的模組帳戶。移除單一客戶端時刪除此帳戶可能使所有人失去存取權。不得自動刪除、註冊或遷移。模組 MAC 取自 getDeviceInfo 的 `contents.macAddress`，保留原格式。它不提供身分認證，也不能由特定樣本推定所有 airconId 都等於 MAC。客戶端身分與 deviceId 須分別保留。
 
-Portable binding 已提供 opt-in、build-only 的同 endpoint 身分綁定，保守要求 HTTP 200／result 0 與 status airconId 精確相符。MAC 只來自 bootstrap，不由 airconId 推論。caller 關聯不代表 authentication 或 freshness；runtime 取得、派送、控制及註冊仍待後續整合，legacy 路徑不變。
+**PROJECT_POLICY / INFERRED**：Portable binding 提供 build-only 的同 endpoint 身分綁定，獨立 opt-in verifier 由 caller 明確派送並排程讀回。兩者保守要求 HTTP 200／result 0，讀回另要求精確 status airconId 與雙 CRC。MAC 只來自 bootstrap，不由 airconId 推論。caller 關聯不代表 authentication、freshness 或實體致動；legacy caller 與 runtime 路徑不變，R4-C runtime 整合、註冊及硬體驗證仍待後續階段。
 
 ## Scope
 
