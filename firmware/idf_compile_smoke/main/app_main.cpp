@@ -1,4 +1,8 @@
 #include <type_traits>
+#include <array>
+#include <limits>
+
+#include "esp_timer.h"
 
 #include "wfrac_transport_espidf/error_classifier.hpp"
 #include "wfrac_transport_espidf/esp_http_transport.hpp"
@@ -102,6 +106,72 @@ wfrac_persistence::PersistenceError persistence_link_smoke() {
 }
 
 extern "C" void app_main(void) {}
+
+namespace {
+
+class SmokeMonotonicClock final : public wfrac_client::IMonotonicClock {
+ public:
+  __attribute__((noinline)) uint64_t now_ms() override {
+    const int64_t us = esp_timer_get_time();
+    // The interface has no error result. Saturate on an invalid signed sample
+    // so a subsequent normal sample cannot silently move time backwards.
+    return us < 0 ? std::numeric_limits<uint64_t>::max()
+                  : static_cast<uint64_t>(us) / 1000U;
+  }
+};
+
+// Compile/link-only owner. Runtime is last so it is destroyed before its
+// borrowed objects and storage. Capacities are synthetic, not device limits.
+struct ProfiledSmokeOwner final {
+  ProfiledSmokeOwner() = default;
+  ProfiledSmokeOwner(const ProfiledSmokeOwner&) = delete;
+  ProfiledSmokeOwner& operator=(const ProfiledSmokeOwner&) = delete;
+  ProfiledSmokeOwner(ProfiledSmokeOwner&&) = delete;
+  ProfiledSmokeOwner& operator=(ProfiledSmokeOwner&&) = delete;
+
+  std::array<uint8_t, 64> aircon{}, mac{}, status_id{};
+  std::array<uint8_t, 4096> request{}, response{}, base64{};
+  std::array<uint8_t, 1024> raw{}, firm{}, wireless{}, mcu{}, control{};
+  wfrac_client::ProfiledDeviceBinding binding{};
+  wfrac_transport::SchemeCache scheme{};
+  wfrac_device_model::DeviceState state{};
+  wfrac_transport_espidf::EspHttpTransport transport{};
+  wfrac_time_espidf::EspSystemTimeProvider time{};
+  SmokeMonotonicClock clock{};
+  wfrac_client::RuntimeOrchestrator runtime{};
+};
+
+template <std::size_t N>
+wfrac_protocol::MutableByteView view(std::array<uint8_t, N>& bytes) {
+  return {bytes.data(), bytes.size()};
+}
+
+}  // namespace
+
+// Rooted only by the smoke target's linker option. No startup call, task,
+// registration, or global owner. This is a link witness, never executed.
+extern "C" __attribute__((noinline)) int wfrac_profiled_runtime_link_witness() {
+  ProfiledSmokeOwner owner;
+  const wfrac_client::BindingEndpoint binding_endpoint{"compile-only.invalid", 51443U};
+  // Taking the address retains the actual inline public initializer as well.
+  auto volatile initialize = &wfrac_client::ProfiledDeviceBinding::initialize;
+  const bool bound = (owner.binding.*initialize)(binding_endpoint, "synthetic-device", "synthetic-client",
+                                                view(owner.aircon), view(owner.mac));
+  const wfrac_client::ProfiledRuntimeBindings bindings{
+      &owner.binding, &owner.time, &owner.clock, {binding_endpoint.host, binding_endpoint.port, 1000U},
+      &owner.scheme, &owner.transport, &owner.state,
+      {view(owner.request), {owner.response.data(), owner.response.size()},
+       {view(owner.status_id), view(owner.base64), view(owner.raw), view(owner.firm),
+        view(owner.wireless), view(owner.mcu)}}, view(owner.control)};
+  const wfrac_client::RuntimePolicy policy{1000U, 100U, 100U, 100U, 5000U, 1000U, 2U, 2U, 2U, 4U};
+  const auto initialized = owner.runtime.initialize_profiled(bindings, policy);
+  const auto queued = owner.runtime.enqueue(wfrac_device_model::CommandIntent{});
+  const auto step = owner.runtime.step();
+  // An error takes precedence over the outcome, including clock regression.
+  if (step.error != wfrac_client::RuntimeError::none) return static_cast<int>(step.error);
+  return static_cast<int>(initialized) + static_cast<int>(queued) + (bound ? 0 : 1)
+         + static_cast<int>(step.outcome);
+}
 
 // Compile/link coverage only; never called by app_main.
 wfrac_device_model::ObservationMappingError extended_observation_link_smoke(
