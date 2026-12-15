@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirmation:
-        description: Enter WFRAC-PROD-P2-B1 to authorize this passive inventory
+        description: Enter WFRAC-PROD-P2-B1 to authorize this active rootless capability probe
         type: string
         required: true
 
@@ -96,19 +96,15 @@ jobs:
               if executable is None:
                   return receipt(ABSENT)
               try:
-                  run = subprocess.run(
-                      [executable, "--version"], stdin=subprocess.DEVNULL,
-                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3,
-                      env={"LANG": "C", "LC_ALL": "C", "PATH": "/usr/bin:/bin"},
-                      check=False,
-                  )
-              except subprocess.TimeoutExpired:
-                  return receipt(BLOCKED, reason="version_timeout")
+                  run, output = supervise([executable, "--version"], b"", "/", budget=3,
+                                          cleanup_budget=1, limit=4096)
               except OSError as exc:
                   return receipt(BLOCKED, errno=exc.errno)
-              if run.returncode != 0:
-                  return receipt(BLOCKED, exit=run.returncode)
-              first = run.stdout.split(b"\n", 1)[0].strip()
+              if run["reason"] or not run["cleanup_verified"]:
+                  raise ValueError("version capture or cleanup incomplete")
+              if run["exit_code"] != 0 or output["stderr"]:
+                  return receipt(BLOCKED, exit=run["exit_code"])
+              first = output["stdout"].split(b"\n", 1)[0].strip()
               if not re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9 ._+(),:/~=-]{0,159}", first):
                   return receipt(AVAILABLE, exit=0, version_status=UNKNOWN)
               return receipt(AVAILABLE, exit=0, version=first.decode("ascii"), path=executable)
@@ -166,7 +162,10 @@ jobs:
           CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
           MOUNT = "/usr/bin/mount"
           UMOUNT = "/usr/bin/umount"
-          DENIAL = re.compile(rb"(?:Operation not permitted|Permission denied)(?:[.\n]|$)", re.I)
+          DENIAL = rb"(?:Operation not permitted|Permission denied)"
+          UNSHARE_DENIAL = re.compile(
+              rb"unshare: (?:unshare failed|(?:cannot open|write failed) /proc/self/(?:uid_map|gid_map|setgroups)): "
+              + DENIAL + rb"\n", re.I)
 
           def ns_ids():
               return {name: os.readlink("/proc/self/ns/" + name) for name in NAMESPACES}
@@ -255,12 +254,15 @@ jobs:
               run_mount([UMOUNT, scratch])
               emit("probe_complete", scratch_unmounted=True)
 
-          def supervise(argv, program, cwd):
+          def supervise(argv, program, cwd, budget=30, cleanup_budget=5, limit=CAPTURE_LIMIT):
               started = time.monotonic()
-              deadline = started + 30
+              deadline = started + budget
+              cutoff = deadline - cleanup_budget
               output = {"stdout": bytearray(), "stderr": bytearray()}
               reason, raw_status, cleanup = None, None, False
               proc = None
+              termination = "not_requested"
+              reaped = []
               try:
                   proc = subprocess.Popen(argv, cwd=cwd, env=CLEAN_ENV, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -272,7 +274,7 @@ jobs:
                       for name in output:
                           poll.register(getattr(proc, name), selectors.EVENT_READ, name)
                       while poll.get_map() and reason is None:
-                          remaining = deadline - 5 - time.monotonic()
+                          remaining = cutoff - time.monotonic()
                           if remaining <= 0:
                               reason = "timeout"
                               break
@@ -287,7 +289,7 @@ jobs:
                                       poll.unregister(key.fileobj)
                                       key.fileobj.close()
                                   continue
-                              room = CAPTURE_LIMIT - sum(map(len, output.values()))
+                              room = limit - sum(map(len, output.values()))
                               chunk = os.read(key.fd, min(room + 1, 4096))
                               if len(chunk) > room:
                                   output[key.data].extend(chunk[:room])
@@ -298,7 +300,7 @@ jobs:
                               else:
                                   poll.unregister(key.fileobj)
                       if reason is None:
-                          while time.monotonic() < deadline - 5:
+                          while time.monotonic() < cutoff:
                               pid, status = os.waitpid(proc.pid, os.WNOHANG)
                               if pid:
                                   raw_status = status
@@ -312,12 +314,27 @@ jobs:
                   error = getattr(exc, "errno", None)
               finally:
                   if proc is not None:
+                      if not reason and raw_status is not None:
+                          # An exited wrapper and EOF on both pipes do not prove
+                          # that the subreaper has no adopted descendants.
+                          try:
+                              pid, status = os.waitpid(-1, os.WNOHANG)
+                          except ChildProcessError:
+                              pass
+                          except OSError:
+                              reason = "cleanup_error"
+                          else:
+                              reason = "surviving_descendant" if not pid else "unexpected_descendant"
+                              if pid:
+                                  reaped.append([pid, status])
                       if reason or raw_status is None:
                           try:
                               os.killpg(proc.pid, signal.SIGKILL)
+                              termination = "sigkill_sent"
                           except ProcessLookupError:
-                              pass
+                              termination = "group_absent"
                           except OSError:
+                              termination = "signal_error"
                               reason = "cleanup_error"
                       for stream in (proc.stdin, proc.stdout, proc.stderr):
                           stream.close()
@@ -328,9 +345,14 @@ jobs:
                           except ChildProcessError:
                               cleanup = raw_status is not None
                               break
+                          except OSError:
+                              reason = "cleanup_error"
+                              break
                           if pid == proc.pid:
                               raw_status = status
                               proc.returncode = os.waitstatus_to_exitcode(status)
+                          elif pid and len(reaped) < 32:
+                              reaped.append([pid, status])
                           if not pid:
                               time.sleep(0.01)
                       try:
@@ -342,6 +364,7 @@ jobs:
                       else:
                           cleanup = False
               result = {"capture_complete": reason is None, "launched": proc is not None, "pid": proc.pid if proc else None,
+                        "termination": termination, "descendants_reaped": reaped,
                         "reason": reason, "raw_wait_status": raw_status,
                         "exit_code": os.WEXITSTATUS(raw_status) if raw_status is not None and os.WIFEXITED(raw_status) else None,
                         "signal": os.WTERMSIG(raw_status) if raw_status is not None and os.WIFSIGNALED(raw_status) else None,
@@ -350,10 +373,42 @@ jobs:
                   result["errno"] = error
               return result, {key: bytes(value) for key, value in output.items()}
 
-          def classify(run, output, host_mount_unchanged):
-              if (not run["launched"] or run["reason"] or not run["cleanup_verified"]
-                      or run["elapsed_ms"] >= 30000 or not host_mount_unchanged
-                      or run["raw_wait_status"] is None or run["signal"] is not None):
+          def namespace_receipt(record, parent):
+              ids = record.get("namespaces")
+              status = record.get("process")
+              if not isinstance(ids, dict) or not isinstance(status, dict):
+                  return False
+              if set(ids) != set(NAMESPACES) or any(
+                      not isinstance(ids[name], str)
+                      or not re.fullmatch(name + r":\[[0-9]+\]", ids[name])
+                      or ids[name] == parent["namespaces"][name] for name in NAMESPACES):
+                  return False
+              expected_status = {"Uid": r"0\s+0\s+0\s+0", "Gid": r"0\s+0\s+0\s+0",
+                                 "CapEff": r"[a-fA-F0-9]{16}", "NoNewPrivs": r"[01]",
+                                 "Seccomp": r"[012]"}
+              return (record.get("pid") == 1 and record.get("uid_map") == [0, parent["uid"], 1]
+                      and record.get("gid_map") == [0, parent["gid"], 1]
+                      and record.get("fds") == [[0, "null"], [1, "pipe"], [2, "pipe"]]
+                      and all(isinstance(status.get(key), dict)
+                              and status[key].get("status") == AVAILABLE
+                              and isinstance(status[key].get("value"), str)
+                              and re.fullmatch(pattern, status[key]["value"])
+                              for key, pattern in expected_status.items()))
+
+          def classify(run, output, host_mount_unchanged, parent, scratch):
+              elapsed = run.get("elapsed_ms")
+              code = run.get("exit_code")
+              pid = run.get("pid")
+              if (run.get("launched") is not True or run.get("reason", "missing") is not None
+                      or run.get("cleanup_verified") is not True or run.get("capture_complete") is not True
+                      or run.get("termination") != "not_requested" or run.get("descendants_reaped") != []
+                      or type(pid) is not int or pid <= 0
+                      or type(elapsed) is not int or not 0 <= elapsed < 30000
+                      or host_mount_unchanged is not True
+                      or type(code) is not int or not 0 <= code <= 255
+                      or run.get("raw_wait_status") != code << 8 or run.get("signal", "missing") is not None
+                      or set(output) != {"stdout", "stderr"} or any(type(value) is not bytes for value in output.values())
+                      or sum(map(len, output.values())) > CAPTURE_LIMIT):
                   return "EVIDENCE_GAP"
               try:
                   records = [json.loads(line) for line in output["stdout"].splitlines()]
@@ -362,27 +417,31 @@ jobs:
                   return "EVIDENCE_GAP"
               sequence = ["namespace_ready", "propagation_private", "scratch_mounted",
                           "local_proc", "network_metadata", "probe_complete"]
-              if (run["exit_code"] == 0 and events == sequence and not output["stderr"]
-                      and set(records[0].get("namespaces", {})) == set(NAMESPACES)
-                      and records[0].get("pid") == 1
+              if (code == 0 and events == sequence and not output["stderr"]
+                      and namespace_receipt(records[0], parent)
                       and records[2].get("filesystem") == "tmpfs"
                       and records[2].get("size_bytes") == 1048576
+                      and isinstance(records[2].get("options"), list)
+                      and all(option in records[2]["options"] for option in ("nosuid", "nodev", "noexec"))
                       and records[-1].get("scratch_unmounted") is True
                       and records[3].get("self_pid") == 1
                       and records[4].get("interfaces") == ["lo"]
-                      and records[4].get("ipv4_routes") == 0):
+                      and records[4].get("ipv4_routes") == 0
+                      and type(records[4].get("ipv6_rows")) is int and records[4]["ipv6_rows"] >= 0):
                   return "ROOTLESS_CAPABILITY_OBSERVED"
               stderr = output["stderr"]
-              if (not events and run["exit_code"] == 1 and stderr.startswith(b"unshare: ")
-                      and DENIAL.search(stderr)):
+              if not events and code == 1 and UNSHARE_DENIAL.fullmatch(stderr):
                   return "BLOCKED_WITH_COMPLETE_RECEIPT"
-              if (run["exit_code"] == 20 and events and events[-1] == "setup_failed"
-                      and 2 <= len(events) <= len(sequence)
-                      and events[:-1] == sequence[:len(events) - 1]
-                      and records[-1].get("operation") in ("--make-rprivate", "-t")
-                      and records[-1].get("returncode") == 32
-                      and stderr.startswith(b"mount: ") and DENIAL.search(stderr)):
-                  return "BLOCKED_WITH_COMPLETE_RECEIPT"
+              if (code == 20 and 2 <= len(events) <= 4 and events[-1] == "setup_failed"
+                      and events[:-1] == sequence[:len(events) - 1] and namespace_receipt(records[0], parent)
+                      and records[-1].get("returncode") == 32):
+                  operation, target = {2: ("--make-rprivate", "/"), 3: ("-t", scratch),
+                                       4: ("-t", scratch + "/proc")}[len(events)]
+                  if (records[-1].get("operation") == operation and re.fullmatch(
+                          rb"mount: " + re.escape(os.fsencode(target)) + rb": " + DENIAL + rb"\.\n"
+                          rb"(?: +dmesg\(1\) may have more information after failed mount system call\.\n)?",
+                          stderr, re.I)):
+                      return "BLOCKED_WITH_COMPLETE_RECEIPT"
               return "EVIDENCE_GAP"
 
           def seal(root, identity, inventory, diagnostic, output):
@@ -448,6 +507,10 @@ jobs:
                           or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}", facts["kernel"])):
                       raise ValueError("unexpected runner identity")
                   phase = "parent_inventory"
+                  # Adopt descendants from the bounded tool queries as well as the probe.
+                  libc = ctypes.CDLL(None, use_errno=True)
+                  if libc.prctl(36, 1, 0, 0, 0):
+                      raise OSError(ctypes.get_errno(), "subreaper setup")
                   inventory = collect_inventory()
                   if (not os.getuid() or not os.geteuid() or os.getuid() != os.geteuid()
                           or os.getgid() != os.getegid() or
@@ -464,10 +527,6 @@ jobs:
                               or not re.fullmatch(pattern, checked.get("version", ""))):
                           raise ValueError("required tool identity")
                   phase = "supervisor_setup"
-                  libc = ctypes.CDLL(None, use_errno=True)
-                  # PR_SET_CHILD_SUBREAPER applies only to this supervisor.
-                  if libc.prctl(36, 1, 0, 0, 0):
-                      raise OSError(ctypes.get_errno(), "subreaper setup")
                   parent = {"namespaces": {n: inventory["namespaces"][n]["value"] for n in NAMESPACES},
                             "uid": os.getuid(), "gid": os.getgid()}
                   program = Path(__file__).read_bytes()
@@ -487,7 +546,7 @@ jobs:
                       phase = "host_mount_readback"
                       unchanged = before == read_proc("/proc/self/mountinfo", 262144)
                       diagnostic["host_mount_unchanged"] = unchanged
-                      diagnostic["result"] = classify(run, output, unchanged)
+                      diagnostic["result"] = classify(run, output, unchanged, parent, scratch)
                   finally:
                       # Never walk scratch or remove it during an uncertain mount/child state.
                       if ((not diagnostic["launched"] and phase != "supervision")
