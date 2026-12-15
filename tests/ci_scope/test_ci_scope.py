@@ -1,10 +1,13 @@
 """Deterministic offline CI routing, coverage and summary tests; no SDK execution."""
 import base64
+import collections
 import copy
 import importlib.util
 import json
 from pathlib import Path
 import re
+from textwrap import dedent
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -289,6 +292,24 @@ class PortableBuildLinkWorkflowTests(unittest.TestCase):
 
 
 class EventTests(unittest.TestCase):
+    def test_rootless_probe_pr_preserves_sdk_routing(self):
+        path = ".github/workflows/gatea-d2-ci-rootless-probe.yml"
+        paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
+        event, _, _, get = self.fixtures(paths)
+        off = dict(dns=False, callback=False, compile=False)
+        self.assertEqual(scope.plan("pull_request", event, REPO, get), off)
+        self.assertEqual(scope.classify([".github/workflows/gatea-d2-ci-preflight.yml"]), off)
+        self.assertTrue(all(scope.classify([path + ".bak"]).values()))
+        for key, changed in (("dns", "tests/espidf_dns_probe/a"),
+                             ("callback", "tests/espidf_linux_probe/a"),
+                             ("compile", "firmware/a")):
+            with self.subTest(key=key):
+                self.assertEqual(scope.classify([*paths, changed]),
+                                 {name: key == name for name in off})
+        event, _, _, get = self.fixtures(paths, ["ci/full-matrix"])
+        self.assertTrue(all(scope.plan("pull_request", event, REPO, get).values()))
+        self.assertTrue(all(scope.plan("workflow_dispatch", {"inputs": {"profile": "full"}}, REPO).values()))
+
     def test_dispatch_only_preflight_pr_does_not_select_sdk(self):
         path = ".github/workflows/gatea-d2-ci-preflight.yml"
         paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
@@ -391,6 +412,196 @@ class EventTests(unittest.TestCase):
             return get(route)
         with self.assertRaises(scope.ScopeError):
             scope.plan("pull_request", event, REPO, unavailable)
+
+
+
+class RootlessProbeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        workflow = Path(__file__).parents[2] / scope.ROOTLESS_PROBE_WORKFLOW
+        body = workflow.read_text(encoding="utf-8").split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+        cls.probe = {"__name__": "rootless_probe_test"}
+        exec(compile(dedent(body), str(workflow), "exec"), cls.probe)
+
+    def test_receipt_classifier(self):
+        names = self.probe["NAMESPACES"]
+        parent = dict(uid=1001, gid=1002, namespaces={n: f"{n}:[1]" for n in names})
+        status = {k: dict(status="OBSERVED_AVAILABLE", value=v) for k, v in
+                  dict(Uid="0\t0\t0\t0", Gid="0\t0\t0\t0", CapEff="0000000000000001",
+                       NoNewPrivs="0", Seccomp="2").items()}
+        records = [
+            dict(phase="namespace_ready", pid=1, namespaces={n: f"{n}:[2]" for n in names},
+                 uid_map=[0, 1001, 1], gid_map=[0, 1002, 1], process=status,
+                 fds=[[0, "null"], [1, "pipe"], [2, "pipe"]]),
+            dict(phase="propagation_private"),
+            dict(phase="scratch_mounted", filesystem="tmpfs", size_bytes=1048576,
+                 options=["rw", "nosuid", "nodev", "noexec"]),
+            dict(phase="local_proc", self_pid=1),
+            dict(phase="network_metadata", interfaces=["lo"], ipv4_routes=0, ipv6_rows=1),
+            dict(phase="probe_complete", scratch_unmounted=True),
+        ]
+        ok = dict(pid=17, launched=True, capture_complete=True, cleanup_verified=True,
+                  elapsed_ms=20, raw_wait_status=0, exit_code=0, signal=None, reason=None,
+                  termination="not_requested", descendants_reaped=[])
+        good, blocked, gap = ("ROOTLESS_CAPABILITY_OBSERVED", "BLOCKED_WITH_COMPLETE_RECEIPT", "EVIDENCE_GAP")
+        missing = copy.deepcopy(records)
+        del missing[0]["fds"]
+        mismatch = copy.deepcopy(records)
+        mismatch[0]["uid_map"] = [0, 1002, 1]
+        same_ns = copy.deepcopy(records)
+        same_ns[0]["namespaces"]["net"] = parent["namespaces"]["net"]
+        mount = [records[0], dict(phase="setup_failed", operation="--make-rprivate", returncode=32)]
+        denied = dict(ok, exit_code=1, raw_wait_status=256)
+        mount_exit = dict(ok, exit_code=20, raw_wait_status=5120)
+        cases = [
+            ("normal success", ok, records, b"", True, good),
+            ("namespace denial", denied, [], b"unshare: unshare failed: Operation not permitted\n", True, blocked),
+            ("mapping denial", denied, [], b"unshare: write failed /proc/self/uid_map: Permission denied\n", True, blocked),
+            ("mount denial", mount_exit, mount, b"mount: /: permission denied.\n", True, blocked),
+            ("exec denial", denied, [], b"unshare: failed to execute /usr/bin/python3: Permission denied\n", True, gap),
+            ("ambiguous launcher denial", denied, [], b"unshare: setup: Permission denied\n", True, gap),
+            ("wrong mount target", mount_exit, mount, b"mount: /other: permission denied.\n", True, gap),
+            ("cleanup unconfirmed despite denial", dict(denied, cleanup_verified=False), [],
+             b"unshare: unshare failed: Operation not permitted\n", True, gap),
+            ("wait missing", dict(ok, raw_wait_status=None), records, b"", True, gap),
+            ("wait inconsistent", dict(ok, raw_wait_status=256), records, b"", True, gap),
+            ("host mount changed", ok, records, b"", False, gap),
+            ("missing child field", ok, missing, b"", True, gap),
+            ("inconsistent UID map", ok, mismatch, b"", True, gap),
+            ("namespace matches parent", ok, same_ns, b"", True, gap),
+            ("missing capture flag", {k: v for k, v in ok.items() if k != "capture_complete"}, records, b"", True, gap),
+        ]
+        for label, run, events, stderr, unchanged, expected in cases:
+            with self.subTest(case=label):
+                raw = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+                actual = self.probe["classify"](run, dict(stdout=raw, stderr=stderr), unchanged, parent, "/scratch")
+                print(f"B1 classifier {label}: expected={expected} actual={actual}")
+                self.assertEqual(actual, expected)
+
+    def test_supervisor_process_boundary(self):
+        for case in ("orphan", "timeout", "overflow", "signal_error", "no_reap", "exec_denied"):
+            with self.subTest(case=case):
+                self.check_supervisor(case)
+
+    def test_version_query_stops_on_bounded_capture_failure(self):
+        failure = dict(reason="overflow", cleanup_verified=True)
+        supervisor = unittest.mock.Mock(return_value=(failure, dict(stdout=b"x" * 4096, stderr=b"")))
+        with patch.dict(self.probe, dict(supervise=supervisor,
+                                        shutil=SimpleNamespace(which=lambda *_a, **_kw: "/usr/bin/mount"))):
+            with self.assertRaisesRegex(ValueError, "version capture or cleanup incomplete"):
+                self.probe["tool"]("mount")
+        supervisor.assert_called_once_with(["/usr/bin/mount", "--version"], b"", "/",
+                                           budget=3, cleanup_budget=1, limit=4096)
+        print("B1 version query: expected=stop on 4096-byte cap actual=stop on 4096-byte cap")
+
+    def check_supervisor(self, case):
+        clock = [0.0]
+        signals = []
+        waits = collections.deque()
+        reads = collections.deque()
+        events = []
+        expected = case
+        if case in ("orphan", "signal_error", "no_reap"):
+            waits.extend([(17, 0), (0, 0)])
+            expected = "surviving_descendant" if case != "signal_error" else "cleanup_error"
+        if case == "overflow":
+            reads.extend([b"abc", b"de"])
+            events.extend(["stdout", "stderr"])
+        if case not in ("signal_error", "no_reap", "exec_denied"):
+            waits.append((23, 9) if case == "orphan" else (17, 9))
+
+        class Selector:
+            def __init__(self):
+                self.keys = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def register(self, stream, _, name):
+                self.keys[name] = SimpleNamespace(fileobj=stream, fd=stream.fileno(), data=name)
+
+            def unregister(self, stream):
+                del self.keys[stream.name]
+
+            def get_map(self):
+                return self.keys
+
+            def select(self, remaining):
+                if case == "timeout":
+                    clock[0] += remaining
+                    return []
+                name = events.pop(0) if events else next(iter(self.keys))
+                return [(self.keys[name], 0)]
+
+        def waitpid(pid, flags):
+            self.assertIn(pid, (17, -1))
+            self.assertEqual(flags, 1)
+            if waits:
+                return waits.popleft()
+            if case == "no_reap":
+                return (0, 0)
+            if case == "signal_error":
+                raise PermissionError(1, "mock wait denial")
+            raise ChildProcessError
+
+        def killpg(pid, sig):
+            self.assertEqual(pid, 17)
+            if sig:
+                signals.append(sig)
+                if case == "signal_error":
+                    raise PermissionError(1, "mock kill denial")
+            elif case not in ("signal_error", "no_reap"):
+                raise ProcessLookupError
+
+        def read(fd, size):
+            content = reads.popleft() if reads else b""
+            self.assertLessEqual(len(content), size)
+            return content
+
+        def popen(*_args, **_options):
+            if case == "exec_denied":
+                raise PermissionError(13, "mock launcher denial")
+            return proc
+
+        streams = {name: SimpleNamespace(name=name, fileno=lambda fd=fd: fd, close=lambda: None)
+                   for fd, name in enumerate(("stdin", "stdout", "stderr"))}
+        proc = SimpleNamespace(pid=17, **streams)
+        os_mock = SimpleNamespace(
+            read=read, write=lambda fd, data: len(data), set_blocking=lambda *_: None,
+            waitpid=waitpid, WNOHANG=1, killpg=killpg, waitstatus_to_exitcode=lambda s: -9 if s else 0,
+            WIFEXITED=lambda s: s == 0, WIFSIGNALED=lambda s: s == 9,
+            WEXITSTATUS=lambda _: 0, WTERMSIG=lambda _: 9,
+        )
+        def sleep(delay):
+            clock[0] += delay
+        with patch.dict(self.probe, dict(os=os_mock, selectors=SimpleNamespace(
+                DefaultSelector=Selector, EVENT_WRITE=1, EVENT_READ=2),
+                subprocess=SimpleNamespace(Popen=popen, PIPE=-1),
+                signal=SimpleNamespace(SIGKILL=9), time=SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))):
+            run, output = self.probe["supervise"](["mock"], b"x", "/scratch", limit=4)
+        if case == "exec_denied":
+            expected = "supervisor_error"
+        print(f"B1 supervisor {case}: expected={expected} actual={run['reason']} "
+              f"wait={run['raw_wait_status']} termination={run['termination']} "
+              f"reaped={run['descendants_reaped']} cleanup={run['cleanup_verified']} "
+              f"stdout={len(output['stdout'])} stderr={len(output['stderr'])}")
+        self.assertEqual(run["reason"], expected)
+        self.assertEqual(run["cleanup_verified"], case in ("orphan", "timeout", "overflow"))
+        self.assertLessEqual(run["elapsed_ms"], 30000)
+        parent = dict(uid=1001, gid=1002, namespaces={})
+        self.assertEqual(self.probe["classify"](run, output, True, parent, "/scratch"), "EVIDENCE_GAP")
+        if case == "orphan":
+            self.assertEqual(run["raw_wait_status"], 0)
+            self.assertEqual(run["descendants_reaped"], [[23, 9]])
+            self.assertEqual(signals, [9])
+        if case == "overflow":
+            self.assertEqual(output, dict(stdout=b"abc", stderr=b"d"))
+        if case == "exec_denied":
+            self.assertFalse(run["launched"])
+            self.assertEqual(run["errno"], 13)
 
 
 class SummaryTests(unittest.TestCase):

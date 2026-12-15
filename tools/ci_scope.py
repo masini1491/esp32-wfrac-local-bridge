@@ -21,6 +21,7 @@ SUITES = {"dns": "linux-dns", "callback": "linux-callback", "compile": "compile"
 WORKFLOWS = (".github/workflows/esp-idf-compile.yml",
              ".github/workflows/validate-contracts.yml")
 PREFLIGHT_WORKFLOW = ".github/workflows/gatea-d2-ci-preflight.yml"
+ROOTLESS_PROBE_WORKFLOW = ".github/workflows/gatea-d2-ci-rootless-probe.yml"
 LOCAL_CI_FILES = {"tools/local_ci.py", "tools/local-ci.config.json", "tools/local-ci.sh",
                   "tools/bootstrap-local-ci.sh", "tools/bootstrap-local-ci.ps1"}
 HOST_REGRESSIONS = {
@@ -72,7 +73,7 @@ def classify(paths):
             selected["callback"] = True
         elif path.startswith(("components/", "firmware/", "tests/espidf_probe/")):
             selected["compile"] = True
-        elif (path in LOCAL_CI_FILES or path in (*WORKFLOWS, PREFLIGHT_WORKFLOW,
+        elif (path in LOCAL_CI_FILES or path in (*WORKFLOWS, PREFLIGHT_WORKFLOW, ROOTLESS_PROBE_WORKFLOW,
                       "tools/ci_scope.py", "tools/validate_contracts.py",
                       "TASKS.md", "BACKLOG.md", "AGENTS.md", "README.md", "LICENSE", ".gitignore") or
               path.startswith(("docs/", "evidence/", "specs/", "tests/host/",

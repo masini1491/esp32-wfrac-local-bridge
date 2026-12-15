@@ -1,0 +1,600 @@
+name: Gate A D2 rootless probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Enter WFRAC-PROD-P2-B1 to authorize this active rootless capability probe
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  inventory:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.confirmation == 'WFRAC-PROD-P2-B1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect bounded rootless capability evidence
+        id: evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          script="$(mktemp --tmpdir="$RUNNER_TEMP" p2b1-script.XXXXXXXX)"
+          trap 'rm -f -- "$script"' EXIT
+          cat > "$script" <<'PY'
+          import ctypes
+          import hashlib
+          import json
+          import os
+          import platform
+          import re
+          import selectors
+          import shutil
+          import signal
+          import sys
+          import time
+          import subprocess
+          import tempfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          AVAILABLE = "OBSERVED_AVAILABLE"
+          ABSENT = "OBSERVED_ABSENT"
+          BLOCKED = "BLOCKED"
+          UNKNOWN = "UNKNOWN"
+          STATUS_KEYS = {
+              "Uid", "Gid", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb",
+              "NoNewPrivs", "Seccomp", "Seccomp_filters",
+          }
+
+          def utc_now():
+              return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+          def receipt(status, **fields):
+              return {"status": status, **fields}
+
+          def read_proc(path, limit=256):
+              with Path(path).open("rb") as stream:
+                  raw = stream.read(limit + 1)
+              if len(raw) > limit:
+                  raise ValueError("metadata limit exceeded")
+              return raw.decode("ascii")
+
+          def metadata(path, pattern):
+              try:
+                  value = read_proc(path).strip()
+              except FileNotFoundError:
+                  return receipt(ABSENT)
+              except OSError as exc:
+                  return receipt(BLOCKED, errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN)
+              if not re.fullmatch(pattern, value):
+                  return receipt(UNKNOWN)
+              return receipt(AVAILABLE, value=value)
+
+          def process_status():
+              result = {key: receipt(UNKNOWN) for key in STATUS_KEYS}
+              try:
+                  lines = read_proc("/proc/self/status", 16384).splitlines()
+              except OSError as exc:
+                  return {key: receipt(BLOCKED, errno=exc.errno) for key in STATUS_KEYS}
+              except ValueError:
+                  return result
+              for line in lines:
+                  key, _, raw = line.partition(":")
+                  value = raw.strip()
+                  if key in result and re.fullmatch(r"[0-9a-fA-F \t]{1,80}", value):
+                      result[key] = receipt(AVAILABLE, value=value)
+              return result
+
+          def tool(name):
+              executable = shutil.which(name, path="/usr/bin")
+              if executable is None:
+                  return receipt(ABSENT)
+              try:
+                  run, output = supervise([executable, "--version"], b"", "/", budget=3,
+                                          cleanup_budget=1, limit=4096)
+              except OSError as exc:
+                  return receipt(BLOCKED, errno=exc.errno)
+              if run["reason"] or not run["cleanup_verified"]:
+                  raise ValueError("version capture or cleanup incomplete")
+              if run["exit_code"] != 0 or output["stderr"]:
+                  return receipt(BLOCKED, exit=run["exit_code"])
+              first = output["stdout"].split(b"\n", 1)[0].strip()
+              if not re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9 ._+(),:/~=-]{0,159}", first):
+                  return receipt(AVAILABLE, exit=0, version_status=UNKNOWN)
+              return receipt(AVAILABLE, exit=0, version=first.decode("ascii"), path=executable)
+
+          def collect_inventory():
+              sys_paths = {
+                  "/proc/sys/user/max_user_namespaces": r"[0-9]+",
+                  "/proc/sys/kernel/unprivileged_userns_clone": r"[01]",
+                  "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": r"[01]",
+                  "/sys/module/apparmor/parameters/enabled": r"[YN]",
+                  "/proc/self/attr/apparmor/current": r"unconfined|[A-Za-z0-9_.-]{1,64} \((?:enforce|complain|kill)\)",
+                  "/proc/sys/kernel/seccomp/actions_avail": r"[a-z_ ]{1,200}",
+                  "/proc/sys/kernel/seccomp/actions_logged": r"[a-z_ ]{1,200}",
+              }
+              namespaces = {}
+              for name in ("user", "mnt", "pid", "net", "ipc", "uts"):
+                  try:
+                      value = os.readlink("/proc/self/ns/" + name)
+                  except FileNotFoundError:
+                      namespaces[name] = receipt(ABSENT)
+                  except OSError as exc:
+                      namespaces[name] = receipt(BLOCKED, errno=exc.errno)
+                  else:
+                      namespaces[name] = (receipt(AVAILABLE, value=value)
+                                          if re.fullmatch(name + r":\[[0-9]+\]", value)
+                                          else receipt(UNKNOWN))
+              names = ("unshare", "mount", "umount", "python3")
+              return {
+                  "proc_sys": {path: metadata(path, spec) for path, spec in sys_paths.items()},
+                  "process": process_status(),
+                  "identity": {"uid": os.getuid(), "gid": os.getgid(),
+                               "euid": os.geteuid(), "egid": os.getegid()},
+                  "namespaces": namespaces,
+                  "tools": {name: tool(name) for name in names},
+              }
+
+          def encode_json(value):
+              return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+          def write_atomic(path, content):
+              temporary = path.with_suffix(path.suffix + ".tmp")
+              with temporary.open("xb") as stream:
+                  stream.write(content)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, path)
+
+          def member(name, content):
+              return {"path": name, "bytes": len(content),
+                      "sha256": hashlib.sha256(content).hexdigest()}
+
+
+          NAMESPACES = ("user", "mnt", "net", "pid", "ipc", "uts")
+          CAPTURE_LIMIT = 65536
+          CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
+          MOUNT = "/usr/bin/mount"
+          UMOUNT = "/usr/bin/umount"
+          DENIAL = rb"(?:Operation not permitted|Permission denied)"
+          UNSHARE_DENIAL = re.compile(
+              rb"unshare: (?:unshare failed|(?:cannot open|write failed) /proc/self/(?:uid_map|gid_map|setgroups)): "
+              + DENIAL + rb"\n", re.I)
+
+          def ns_ids():
+              return {name: os.readlink("/proc/self/ns/" + name) for name in NAMESPACES}
+
+          def mount_rows():
+              return [line.split() for line in read_proc("/proc/self/mountinfo", 262144).splitlines()]
+
+          def private(rows):
+              return all(not any(field.startswith(("shared:", "master:", "propagate_from:"))
+                                 for field in row[6:row.index("-")]) for row in rows)
+
+          def run_mount(argv):
+              result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      env=CLEAN_ENV, check=False)
+              if result.returncode:
+                  emit("setup_failed", operation=argv[1] if argv[0] == MOUNT else "unmount",
+                       returncode=result.returncode)
+                  raise SystemExit(20)
+
+          def emit(phase, **fields):
+              print(json.dumps({"phase": phase, **fields}, sort_keys=True), flush=True)
+
+          def fd_types():
+              types = []
+              for name in os.listdir("/proc/self/fd"):
+                  try:
+                      target = os.readlink("/proc/self/fd/" + name)
+                  except FileNotFoundError:
+                      continue
+                  kind = ("pipe" if target.startswith("pipe:[") else
+                          "socket" if target.startswith("socket:[") else
+                          "null" if target == "/dev/null" else "other")
+                  types.append([int(name), kind])
+              return sorted(types)
+
+          def child(parent, scratch):
+              ids = ns_ids()
+              if set(parent["namespaces"]) != set(ids) or any(
+                      not re.fullmatch(name + r":\[[0-9]+\]", ids[name])
+                      or ids[name] == parent["namespaces"][name] for name in NAMESPACES):
+                  raise ValueError("namespace identity")
+              uid_map = list(map(int, read_proc("/proc/self/uid_map").split()))
+              gid_map = list(map(int, read_proc("/proc/self/gid_map").split()))
+              if (os.getpid() != 1 or os.getuid() != 0 or os.getgid() != 0
+                      or uid_map != [0, parent["uid"], 1] or gid_map != [0, parent["gid"], 1]):
+                  raise ValueError("namespace PID or mapping")
+              fds = fd_types()
+              if fds != [[0, "null"], [1, "pipe"], [2, "pipe"]]:
+                  raise ValueError("unexpected descriptors")
+              status = process_status()
+              if any(status[key]["status"] != AVAILABLE for key in ("CapEff", "NoNewPrivs", "Seccomp")):
+                  raise ValueError("missing child status")
+              emit("namespace_ready", namespaces=ids, uid_map=uid_map, gid_map=gid_map,
+                   pid=os.getpid(), fds=fds, process=status)
+              run_mount([MOUNT, "--make-rprivate", "/"])
+              if not private(mount_rows()):
+                  raise ValueError("mount propagation")
+              emit("propagation_private")
+              run_mount([MOUNT, "-t", "tmpfs", "-o", "size=1m,nr_inodes=32,mode=0700,nosuid,nodev,noexec",
+                         "tmpfs", scratch])
+              mounted = [row for row in mount_rows() if row[4] == scratch]
+              if len(mounted) != 1:
+                  raise ValueError("scratch mount identity")
+              row = mounted[0]
+              sep = row.index("-")
+              options = row[5].split(",")
+              if (row[sep + 1] != "tmpfs" or not {"nosuid", "nodev", "noexec"} <= set(options)
+                      or "size=1024k" not in row[sep + 3].split(",")):
+                  raise ValueError("scratch mount options")
+              emit("scratch_mounted", filesystem="tmpfs", options=options, size_bytes=1048576)
+              local_proc = str(Path(scratch) / "proc")
+              os.mkdir(local_proc, 0o700)
+              run_mount([MOUNT, "-t", "proc", "-o", "ro,nosuid,nodev,noexec", "proc", local_proc])
+              if os.readlink(local_proc + "/self") != "1":
+                  raise ValueError("local proc identity")
+              emit("local_proc", self_pid=1)
+              # Allowlisted interface names/counts only. No sockets or netlink.
+              dev = read_proc(local_proc + "/net/dev", 4096)
+              interfaces = [line.split(":", 1)[0].strip() for line in dev.splitlines()[2:]]
+              routes = read_proc(local_proc + "/net/route", 4096).splitlines()
+              ipv6_routes = read_proc(local_proc + "/net/ipv6_route", 4096).splitlines()
+              if set(interfaces) != {"lo"} or not routes or len(routes) != 1:
+                  raise ValueError("unexpected interface or routes")
+              emit("network_metadata", interfaces=interfaces, ipv4_routes=0, ipv6_rows=len(ipv6_routes))
+              run_mount([UMOUNT, local_proc])
+              run_mount([UMOUNT, scratch])
+              emit("probe_complete", scratch_unmounted=True)
+
+          def supervise(argv, program, cwd, budget=30, cleanup_budget=5, limit=CAPTURE_LIMIT):
+              started = time.monotonic()
+              deadline = started + budget
+              cutoff = deadline - cleanup_budget
+              output = {"stdout": bytearray(), "stderr": bytearray()}
+              reason, raw_status, cleanup = None, None, False
+              proc = None
+              termination = "not_requested"
+              reaped = []
+              try:
+                  proc = subprocess.Popen(argv, cwd=cwd, env=CLEAN_ENV, stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          start_new_session=True, close_fds=True)
+                  with selectors.DefaultSelector() as poll:
+                      assert proc.stdin and proc.stdout and proc.stderr
+                      os.set_blocking(proc.stdin.fileno(), False)
+                      poll.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+                      for name in output:
+                          poll.register(getattr(proc, name), selectors.EVENT_READ, name)
+                      while poll.get_map() and reason is None:
+                          remaining = cutoff - time.monotonic()
+                          if remaining <= 0:
+                              reason = "timeout"
+                              break
+                          for key, _ in poll.select(remaining):
+                              if key.data == "stdin":
+                                  try:
+                                      sent = os.write(key.fd, program)
+                                      program = program[sent:]
+                                  except BrokenPipeError:
+                                      program = b""
+                                  if not program:
+                                      poll.unregister(key.fileobj)
+                                      key.fileobj.close()
+                                  continue
+                              room = limit - sum(map(len, output.values()))
+                              chunk = os.read(key.fd, min(room + 1, 4096))
+                              if len(chunk) > room:
+                                  output[key.data].extend(chunk[:room])
+                                  reason = "overflow"
+                                  break
+                              if chunk:
+                                  output[key.data].extend(chunk)
+                              else:
+                                  poll.unregister(key.fileobj)
+                      if reason is None:
+                          while time.monotonic() < cutoff:
+                              pid, status = os.waitpid(proc.pid, os.WNOHANG)
+                              if pid:
+                                  raw_status = status
+                                  proc.returncode = os.waitstatus_to_exitcode(status)
+                                  break
+                              time.sleep(0.01)
+                          if raw_status is None:
+                              reason = "timeout"
+              except (OSError, ValueError) as exc:
+                  reason = "supervisor_error"
+                  error = getattr(exc, "errno", None)
+              finally:
+                  if proc is not None:
+                      if not reason and raw_status is not None:
+                          # An exited wrapper and EOF on both pipes do not prove
+                          # that the subreaper has no adopted descendants.
+                          try:
+                              pid, status = os.waitpid(-1, os.WNOHANG)
+                          except ChildProcessError:
+                              pass
+                          except OSError:
+                              reason = "cleanup_error"
+                          else:
+                              reason = "surviving_descendant" if not pid else "unexpected_descendant"
+                              if pid:
+                                  reaped.append([pid, status])
+                      if reason or raw_status is None:
+                          try:
+                              os.killpg(proc.pid, signal.SIGKILL)
+                              termination = "sigkill_sent"
+                          except ProcessLookupError:
+                              termination = "group_absent"
+                          except OSError:
+                              termination = "signal_error"
+                              reason = "cleanup_error"
+                      for stream in (proc.stdin, proc.stdout, proc.stderr):
+                          stream.close()
+                      # Adopt and reap descendants if the wrapper is killed.
+                      while time.monotonic() < deadline:
+                          try:
+                              pid, status = os.waitpid(-1, os.WNOHANG)
+                          except ChildProcessError:
+                              cleanup = raw_status is not None
+                              break
+                          except OSError:
+                              reason = "cleanup_error"
+                              break
+                          if pid == proc.pid:
+                              raw_status = status
+                              proc.returncode = os.waitstatus_to_exitcode(status)
+                          elif pid and len(reaped) < 32:
+                              reaped.append([pid, status])
+                          if not pid:
+                              time.sleep(0.01)
+                      try:
+                          os.killpg(proc.pid, 0)
+                      except ProcessLookupError:
+                          pass
+                      except OSError:
+                          cleanup = False
+                      else:
+                          cleanup = False
+              result = {"capture_complete": reason is None, "launched": proc is not None, "pid": proc.pid if proc else None,
+                        "termination": termination, "descendants_reaped": reaped,
+                        "reason": reason, "raw_wait_status": raw_status,
+                        "exit_code": os.WEXITSTATUS(raw_status) if raw_status is not None and os.WIFEXITED(raw_status) else None,
+                        "signal": os.WTERMSIG(raw_status) if raw_status is not None and os.WIFSIGNALED(raw_status) else None,
+                        "cleanup_verified": cleanup, "elapsed_ms": int((time.monotonic() - started) * 1000)}
+              if reason == "supervisor_error":
+                  result["errno"] = error
+              return result, {key: bytes(value) for key, value in output.items()}
+
+          def namespace_receipt(record, parent):
+              ids = record.get("namespaces")
+              status = record.get("process")
+              if not isinstance(ids, dict) or not isinstance(status, dict):
+                  return False
+              if set(ids) != set(NAMESPACES) or any(
+                      not isinstance(ids[name], str)
+                      or not re.fullmatch(name + r":\[[0-9]+\]", ids[name])
+                      or ids[name] == parent["namespaces"][name] for name in NAMESPACES):
+                  return False
+              expected_status = {"Uid": r"0\s+0\s+0\s+0", "Gid": r"0\s+0\s+0\s+0",
+                                 "CapEff": r"[a-fA-F0-9]{16}", "NoNewPrivs": r"[01]",
+                                 "Seccomp": r"[012]"}
+              return (record.get("pid") == 1 and record.get("uid_map") == [0, parent["uid"], 1]
+                      and record.get("gid_map") == [0, parent["gid"], 1]
+                      and record.get("fds") == [[0, "null"], [1, "pipe"], [2, "pipe"]]
+                      and all(isinstance(status.get(key), dict)
+                              and status[key].get("status") == AVAILABLE
+                              and isinstance(status[key].get("value"), str)
+                              and re.fullmatch(pattern, status[key]["value"])
+                              for key, pattern in expected_status.items()))
+
+          def classify(run, output, host_mount_unchanged, parent, scratch):
+              elapsed = run.get("elapsed_ms")
+              code = run.get("exit_code")
+              pid = run.get("pid")
+              if (run.get("launched") is not True or run.get("reason", "missing") is not None
+                      or run.get("cleanup_verified") is not True or run.get("capture_complete") is not True
+                      or run.get("termination") != "not_requested" or run.get("descendants_reaped") != []
+                      or type(pid) is not int or pid <= 0
+                      or type(elapsed) is not int or not 0 <= elapsed < 30000
+                      or host_mount_unchanged is not True
+                      or type(code) is not int or not 0 <= code <= 255
+                      or run.get("raw_wait_status") != code << 8 or run.get("signal", "missing") is not None
+                      or set(output) != {"stdout", "stderr"} or any(type(value) is not bytes for value in output.values())
+                      or sum(map(len, output.values())) > CAPTURE_LIMIT):
+                  return "EVIDENCE_GAP"
+              try:
+                  records = [json.loads(line) for line in output["stdout"].splitlines()]
+                  events = [record["phase"] for record in records]
+              except (ValueError, KeyError, TypeError):
+                  return "EVIDENCE_GAP"
+              sequence = ["namespace_ready", "propagation_private", "scratch_mounted",
+                          "local_proc", "network_metadata", "probe_complete"]
+              if (code == 0 and events == sequence and not output["stderr"]
+                      and namespace_receipt(records[0], parent)
+                      and records[2].get("filesystem") == "tmpfs"
+                      and records[2].get("size_bytes") == 1048576
+                      and isinstance(records[2].get("options"), list)
+                      and all(option in records[2]["options"] for option in ("nosuid", "nodev", "noexec"))
+                      and records[-1].get("scratch_unmounted") is True
+                      and records[3].get("self_pid") == 1
+                      and records[4].get("interfaces") == ["lo"]
+                      and records[4].get("ipv4_routes") == 0
+                      and type(records[4].get("ipv6_rows")) is int and records[4]["ipv6_rows"] >= 0):
+                  return "ROOTLESS_CAPABILITY_OBSERVED"
+              stderr = output["stderr"]
+              if not events and code == 1 and UNSHARE_DENIAL.fullmatch(stderr):
+                  return "BLOCKED_WITH_COMPLETE_RECEIPT"
+              if (code == 20 and 2 <= len(events) <= 4 and events[-1] == "setup_failed"
+                      and events[:-1] == sequence[:len(events) - 1] and namespace_receipt(records[0], parent)
+                      and records[-1].get("returncode") == 32):
+                  operation, target = {2: ("--make-rprivate", "/"), 3: ("-t", scratch),
+                                       4: ("-t", scratch + "/proc")}[len(events)]
+                  if (records[-1].get("operation") == operation and re.fullmatch(
+                          rb"mount: " + re.escape(os.fsencode(target)) + rb": " + DENIAL + rb"\.\n"
+                          rb"(?: +dmesg\(1\) may have more information after failed mount system call\.\n)?",
+                          stderr, re.I)):
+                      return "BLOCKED_WITH_COMPLETE_RECEIPT"
+              return "EVIDENCE_GAP"
+
+          def seal(root, identity, inventory, diagnostic, output):
+              payloads = {"inventory.json": encode_json(inventory), "receipt.json": encode_json(diagnostic),
+                          "stdout.bin": output["stdout"], "stderr.bin": output["stderr"]}
+              if sum(map(len, output.values())) > CAPTURE_LIMIT:
+                  raise ValueError("raw output limit")
+              manifest = {"schema": 1, "identity": identity,
+                          "members": [member(name, data) for name, data in sorted(payloads.items())]}
+              payloads["manifest.json"] = encode_json(manifest)
+              for name, content in payloads.items():
+                  if len(content) > CAPTURE_LIMIT:
+                      raise ValueError("member limit")
+                  write_atomic(root / name, content)
+              if {path.name for path in root.iterdir()} != set(payloads):
+                  raise ValueError("unexpected evidence member")
+              for name, content in payloads.items():
+                  path = root / name
+                  if path.is_symlink() or path.stat().st_mode & 0o077 or path.read_bytes() != content:
+                      raise ValueError("evidence read-back mismatch")
+              return member("manifest.json", payloads["manifest.json"])
+
+          def env_value(name, pattern):
+              value = os.environ[name]
+              if not re.fullmatch(pattern, value):
+                  raise ValueError("invalid runner metadata")
+              return value
+
+          def identity():
+              release = platform.freedesktop_os_release()
+              return {
+                  "run_id": env_value("GITHUB_RUN_ID", r"[1-9][0-9]{0,19}"),
+                  "attempt": env_value("GITHUB_RUN_ATTEMPT", r"1"),
+                  "event": env_value("GITHUB_EVENT_NAME", r"workflow_dispatch"),
+                  "ref": env_value("GITHUB_REF", r"refs/heads/main"),
+                  "sha": env_value("GITHUB_SHA", r"[0-9a-f]{40}"),
+                  "workflow": env_value("GITHUB_WORKFLOW", r"Gate A D2 rootless probe"),
+                  "workflow_ref": env_value(
+                      "GITHUB_WORKFLOW_REF",
+                      r"masini1491/esp32-wfrac-local-bridge/\.github/workflows/gatea-d2-ci-rootless-probe\.yml@refs/heads/main",
+                  ),
+                  "workflow_sha": env_value("GITHUB_WORKFLOW_SHA", r"[0-9a-f]{40}"),
+                  "image_os": env_value("ImageOS", r"[A-Za-z0-9_.-]{1,64}"),
+                  "image_version": env_value("ImageVersion", r"[A-Za-z0-9_.-]{1,64}"),
+                  "runner_arch": env_value("RUNNER_ARCH", r"X64"),
+                  "arch": platform.machine(), "os": platform.system(),
+                  "distribution": release["ID"], "distribution_version": release["VERSION_ID"],
+                  "kernel": platform.release(),
+              }
+
+          def main():
+              started = utc_now()
+              inventory, facts = {}, {}
+              output = {"stdout": b"", "stderr": b""}
+              diagnostic = {"started_utc": started, "result": "PRE_EXEC_STOP", "launched": False}
+              phase = "runner_identity"
+              runner_temp = env_value("RUNNER_TEMP", r"/[A-Za-z0-9_./-]{1,200}")
+              try:
+                  facts = identity()
+                  if (facts["os"] != "Linux" or facts["arch"] != "x86_64"
+                          or facts["distribution"] != "ubuntu" or facts["distribution_version"] != "24.04"
+                          or facts["sha"] != facts["workflow_sha"]
+                          or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}", facts["kernel"])):
+                      raise ValueError("unexpected runner identity")
+                  phase = "parent_inventory"
+                  # Adopt descendants from the bounded tool queries as well as the probe.
+                  libc = ctypes.CDLL(None, use_errno=True)
+                  if libc.prctl(36, 1, 0, 0, 0):
+                      raise OSError(ctypes.get_errno(), "subreaper setup")
+                  inventory = collect_inventory()
+                  if (not os.getuid() or not os.geteuid() or os.getuid() != os.geteuid()
+                          or os.getgid() != os.getegid() or
+                          inventory["process"]["CapEff"] != receipt(AVAILABLE, value="0000000000000000")
+                          or any(inventory["namespaces"][name]["status"] != AVAILABLE for name in NAMESPACES)):
+                      raise ValueError("parent privilege or namespace identity")
+                  phase = "tools"
+                  for name, pattern in (("unshare", r"unshare from util-linux .+"),
+                                        ("mount", r"mount from util-linux .+"),
+                                        ("umount", r"umount from util-linux .+"),
+                                        ("python3", r"Python 3\.[0-9]+\.[0-9]+")):
+                      checked = inventory["tools"][name]
+                      if (checked.get("path") != "/usr/bin/" + name
+                              or not re.fullmatch(pattern, checked.get("version", ""))):
+                          raise ValueError("required tool identity")
+                  phase = "supervisor_setup"
+                  parent = {"namespaces": {n: inventory["namespaces"][n]["value"] for n in NAMESPACES},
+                            "uid": os.getuid(), "gid": os.getgid()}
+                  program = Path(__file__).read_bytes()
+                  if len(program) > 32768:
+                      raise ValueError("trusted inline source limit")
+                  scratch = tempfile.mkdtemp(prefix="p2b1-scratch-", dir=runner_temp)
+                  try:
+                      before = read_proc("/proc/self/mountinfo", 262144)
+                      argv = ["/usr/bin/unshare", "--user", "--map-root-user", "--mount", "--net", "--pid",
+                              "--ipc", "--uts", "--propagation=unchanged", "--fork", "--kill-child=SIGKILL",
+                              "/usr/bin/python3", "-I", "-B", "-", "child", json.dumps(parent), scratch]
+                      diagnostic["argv"] = argv
+                      diagnostic["source"] = member("inline-probe.py", program)
+                      phase = "supervision"
+                      run, output = supervise(argv, program, scratch)
+                      diagnostic.update(run)
+                      phase = "host_mount_readback"
+                      unchanged = before == read_proc("/proc/self/mountinfo", 262144)
+                      diagnostic["host_mount_unchanged"] = unchanged
+                      diagnostic["result"] = classify(run, output, unchanged, parent, scratch)
+                  finally:
+                      # Never walk scratch or remove it during an uncertain mount/child state.
+                      if ((not diagnostic["launched"] and phase != "supervision")
+                              or (diagnostic.get("cleanup_verified") and diagnostic.get("host_mount_unchanged"))):
+                          phase = "scratch_cleanup"
+                          os.rmdir(scratch)
+                          diagnostic["scratch_removed"] = True
+              except Exception as exc:
+                  diagnostic.update(error=type(exc).__name__, failure_phase=phase,
+                                    errno=getattr(exc, "errno", None))
+                  if phase in ("supervision", "host_mount_readback", "scratch_cleanup"):
+                      diagnostic["result"] = "EVIDENCE_GAP"
+              diagnostic["finished_utc"] = utc_now()
+              root = Path(tempfile.mkdtemp(prefix="p2b1-evidence-", dir=runner_temp))
+              if not re.fullmatch(r"/[A-Za-z0-9_./-]{1,256}", str(root)):
+                  raise ValueError("unsafe evidence path")
+              manifest = seal(root, facts, inventory, diagnostic, output)
+              print(f"manifest_sha256={manifest['sha256']} stdout_bytes={len(output['stdout'])} "
+                    f"stderr_bytes={len(output['stderr'])} result={diagnostic['result']}", flush=True)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as handoff:
+                  handoff.write(f"root={root}\n")
+              return 0 if diagnostic["result"] in (
+                  "ROOTLESS_CAPABILITY_OBSERVED", "BLOCKED_WITH_COMPLETE_RECEIPT") else 1
+
+          if __name__ == "__main__":
+              if len(sys.argv) == 4 and sys.argv[1] == "child":
+                  # stdin contained the trusted program. Drop its pipe before setup.
+                  with open("/dev/null", "rb") as null:
+                      os.dup2(null.fileno(), 0)
+                  try:
+                      child(json.loads(sys.argv[2]), sys.argv[3])
+                  except Exception as exc:
+                      emit("evidence_error", error=type(exc).__name__, errno=getattr(exc, "errno", None))
+                      raise SystemExit(21) from None
+              else:
+                  raise SystemExit(main())
+          PY
+          /usr/bin/python3 -I -B "$script"
+      - name: Upload sealed evidence
+        if: ${{ always() && steps.evidence.outputs.root != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gatea-d2-rootless-probe-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.evidence.outputs.root }}/manifest.json
+            ${{ steps.evidence.outputs.root }}/inventory.json
+            ${{ steps.evidence.outputs.root }}/receipt.json
+            ${{ steps.evidence.outputs.root }}/stdout.bin
+            ${{ steps.evidence.outputs.root }}/stderr.bin
+          retention-days: 30
+          if-no-files-found: error
