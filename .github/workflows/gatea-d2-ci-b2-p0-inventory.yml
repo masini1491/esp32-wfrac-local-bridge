@@ -163,31 +163,72 @@ jobs:
               if code != 0:
                   # Exit 1 does not independently prove package absence.
                   return receipt(UNKNOWN, reason="package_query_failed", exit=code)
-              match = re.fullmatch(rb"([a-z][a-zA-Z ]{2})\t([0-9][a-zA-Z0-9.+:~_-]{0,95}|)\n", raw)
+              match = re.fullmatch(
+                  rb"([uihrp])([ncHUFWti])([ R])\t([0-9][a-zA-Z0-9.+:~_-]{0,95}|)\n", raw)
               if match is None:
                   return receipt(UNKNOWN, reason="unrecognized_package_record")
-              if match[1][:2] != b"ii":
+              _, status, error, version = match.groups()
+              if error != b" ":
+                  return receipt(UNKNOWN, reason="package_error_flag")
+              if status in (b"n", b"c"):
                   return receipt(ABSENT, reason="package_not_installed")
-              if not match[2]:
+              if status != b"i":
+                  return receipt(UNKNOWN, reason="package_state_incomplete")
+              if not version:
                   return receipt(UNKNOWN, reason="version_missing")
-              return receipt(AVAILABLE, version=match[2].decode("ascii"))
+              return receipt(AVAILABLE, version=version.decode("ascii"))
+
+          def unified_membership(text):
+              if not text or not text.endswith("\n"):
+                  raise ValueError("empty or incomplete membership")
+              seen_ids, seen_controllers = set(), set()
+              unified_path = None
+              for line in text[:-1].split("\n"):
+                  row = line.split(":", 2)
+                  if len(row) != 3:
+                      raise ValueError("invalid membership record")
+                  hierarchy, controllers, path = row
+                  if (not re.fullmatch(r"0|[1-9][0-9]{0,9}", hierarchy)
+                          or hierarchy in seen_ids
+                          or (path != "/" and not re.fullmatch(
+                              r"(?:/[A-Za-z0-9_-][A-Za-z0-9_.@-]{0,95}){1,12}", path))):
+                      raise ValueError("invalid hierarchy or membership path")
+                  seen_ids.add(hierarchy)
+                  if hierarchy == "0":
+                      if controllers:
+                          raise ValueError("unified hierarchy has controllers")
+                      unified_path = path
+                  else:
+                      for name in controllers.split(","):
+                          if (not re.fullmatch(r"[a-z][a-z0-9_]*|name=[A-Za-z0-9_.-]+", name)
+                                  or name in seen_controllers):
+                              raise ValueError("invalid or repeated v1 controller")
+                          seen_controllers.add(name)
+              return unified_path
 
           def own_cgroup():
               try:
                   membership = read_proc("/proc/self/cgroup", 4096)
-                  mountinfo = read_proc("/proc/self/mountinfo", 262144)
               except FileNotFoundError:
-                  return receipt(ABSENT, reason="proc_metadata_missing")
+                  return receipt(UNKNOWN, reason="proc_metadata_missing")
               except OSError as exc:
                   return receipt(BLOCKED, reason="proc_read_failed", errno=exc.errno)
               except ValueError:
                   return receipt(UNKNOWN, reason="proc_invalid_or_oversize")
-              paths = [line[3:] for line in membership.splitlines() if line.startswith("0::")]
-              if not paths:
-                  return receipt(ABSENT, reason="no_unified_membership")
-              if len(paths) != 1 or (paths[0] != "/" and not re.fullmatch(
-                      r"(?:/[A-Za-z0-9_-][A-Za-z0-9_.@-]{0,95}){1,12}", paths[0])):
+              try:
+                  path = unified_membership(membership)
+              except ValueError:
                   return receipt(UNKNOWN, reason="unsupported_membership")
+              if path is None:
+                  return receipt(ABSENT, reason="no_unified_membership")
+              try:
+                  mountinfo = read_proc("/proc/self/mountinfo", 262144)
+              except FileNotFoundError:
+                  return receipt(UNKNOWN, reason="proc_metadata_missing")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="proc_read_failed", errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="proc_invalid_or_oversize")
               mounts = [line.split() for line in mountinfo.splitlines()]
               mounts = [row for row in mounts if len(row) >= 10 and row[4] == CGROUP.as_posix()]
               if not mounts:
@@ -198,7 +239,7 @@ jobs:
               split = row.index("-")
               if row[3] != "/" or split < 6 or row[split + 1:split + 2] != ["cgroup2"]:
                   return receipt(UNKNOWN, reason="unsupported_mount_topology")
-              group = CGROUP / paths[0].lstrip("/")
+              group = CGROUP / path.lstrip("/")
               try:
                   if group.resolve(strict=True) != group:
                       return receipt(UNKNOWN, reason="cgroup_path_alias")
@@ -207,7 +248,7 @@ jobs:
               except (RuntimeError, ValueError):
                   return receipt(UNKNOWN, reason="cgroup_path_unresolved")
               return receipt(
-                  AVAILABLE, depth=len(paths[0].strip("/").split("/")) if paths[0] != "/" else 0,
+                  AVAILABLE, depth=len(path.strip("/").split("/")) if path != "/" else 0,
                   filesystem="cgroup2", mount_read_only="ro" in row[5].split(","),
                   own_directory=file_metadata(group),
                   access_hints={key: file_metadata(group / key) for key in

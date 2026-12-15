@@ -649,7 +649,22 @@ class PassiveInventoryTests(unittest.TestCase):
     def test_package_and_sanitization(self):
         query = self.probe["sudo_package"]
         for raw, status in ((b"ii \t1.9.15p5-3ubuntu5\n", "OBSERVED_AVAILABLE"),
+                            (b"hi \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"ri \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"pi \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"ui \t1.0\n", "OBSERVED_AVAILABLE"),
                             (b"rc \t1.0\n", "OBSERVED_ABSENT"),
+                            (b"pn \t\n", "OBSERVED_ABSENT"),
+                            (b"iU \t1.0\n", "UNKNOWN"),
+                            (b"iW \t1.0\n", "UNKNOWN"),
+                            (b"it \t1.0\n", "UNKNOWN"),
+                            (b"iH \t1.0\n", "UNKNOWN"),
+                            (b"iF \t1.0\n", "UNKNOWN"),
+                            (b"hiR\t1.0\n", "UNKNOWN"),
+                            (b"rcR\t1.0\n", "UNKNOWN"),
+                            (b"xi \t1.0\n", "UNKNOWN"),
+                            (b"ix \t1.0\n", "UNKNOWN"),
+                            (b"iiX\t1.0\n", "UNKNOWN"),
                             (b"ii \tPRIVATE_TOKEN!abc\n", "UNKNOWN"),
                             (b"ii \t\n", "UNKNOWN")):
             with self.subTest(raw=raw):
@@ -681,7 +696,20 @@ class PassiveInventoryTests(unittest.TestCase):
     def test_cgroup_scope_and_residual(self):
         mount = "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
         for member, outcome in (("0::/runner/x\n", "OBSERVED_AVAILABLE"),
+                                ("2:cpu,cpuacct:/legacy\n0::/runner/x\n", "OBSERVED_AVAILABLE"),
                                 ("1:cpu:/runner\n", "OBSERVED_ABSENT"),
+                                ("2:cpu,cpuacct:/legacy\n1:name=systemd:/\n", "OBSERVED_ABSENT"),
+                                ("", "UNKNOWN"),
+                                ("\n", "UNKNOWN"),
+                                ("1:cpu:/runner", "UNKNOWN"),
+                                ("garbage\n", "UNKNOWN"),
+                                ("1:cpu:\n", "UNKNOWN"),
+                                ("1::/runner\n", "UNKNOWN"),
+                                ("0:cpu:/runner\n", "UNKNOWN"),
+                                ("1:cpu:/runner\n1:memory:/other\n", "UNKNOWN"),
+                                ("1:cpu:/runner\n2:cpu:/other\n", "UNKNOWN"),
+                                ("1:cpu,cpu:/runner\n", "UNKNOWN"),
+                                ("0::/runner/x\n1:cpu:\n", "UNKNOWN"),
                                 ("0::/runner/../other\n", "UNKNOWN"),
                                 ("0::/runner\n0::/other\n", "UNKNOWN")):
             paths = []
