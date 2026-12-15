@@ -133,5 +133,21 @@ Caller schedules begin and readback explicitly and owns the binding, pending
 state, confirmed scheme cache and distinct buffers for the session. Reset or
 identity replacement invalidates the session generation. Readback maps the
 validated caller-owned frame directly to the existing observation lifecycle.
-Convergence describes observed state. Runtime and registration integration
-remain separate work.
+Convergence describes observed state. The R4-A binding builds and adopts
+caller-associated responses. The R4-B verifier handles explicit begin and
+readback calls. Both remain independently usable.
+
+R4-C adds the portable `initialize_profiled()` mode to the caller-driven
+`RuntimeOrchestrator`. Bootstrap is a separate step before polling or command
+admission. Each later step performs at most one logical operation. An eligible
+write uses a fresh CRC-valid RECEIVE baseline from the same identity generation
+and confirmed scheme. A possibly delivered write consumes its queued intent
+and invalidates the baseline. A mapped poll or readback can establish a new
+baseline, even when the profile still forbids writes.
+
+The caller supplies distinct storage and keeps the binding, endpoint, IDs,
+clock, scheme cache and state alive and serialized. Identity or scheme changes
+retire the association and prevent replay. Recovery requires a fresh instance.
+The legacy mode remains available with its existing behavior. This integration
+is PROJECT_POLICY / INFERRED and has synthetic host coverage. Production wiring,
+registration and hardware verification remain pending.

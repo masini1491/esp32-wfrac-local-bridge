@@ -23,11 +23,9 @@ bool transient_read_error(wfrac_transport::TransportError error) {
   using E = wfrac_transport::TransportError;
   return error == E::timeout || error == E::connection_failure || error == E::io_failure;
 }
-bool valid_buffers(const RuntimeBindings& b) {
-  const wfrac_protocol::MutableByteView buffers[] = {
-      b.buffers.request_buffer, {b.buffers.response_buffer.data, b.buffers.response_buffer.size},
-      b.buffers.base64_scratch, b.buffers.raw_aircon_stat, b.control_raw};
-  for (std::size_t i = 0; i < 5U; ++i) {
+template <std::size_t N>
+bool valid_buffers(const wfrac_protocol::MutableByteView (&buffers)[N]) {
+  for (std::size_t i = 0; i < N; ++i) {
     if (buffers[i].data == nullptr || buffers[i].size == 0U) return false;
     const auto start = reinterpret_cast<uintptr_t>(buffers[i].data);
     if (buffers[i].size > std::numeric_limits<uintptr_t>::max() - start) return false;
@@ -39,19 +37,42 @@ bool valid_buffers(const RuntimeBindings& b) {
   return true;
 }
 
+bool valid_policy(const RuntimePolicy& p) {
+  return p.poll_interval_ms && p.poll_retry_interval_ms && p.readback_interval_ms &&
+         p.command_deadline_ms && p.max_baseline_age_ms && p.max_poll_attempts &&
+         p.max_readback_attempts && p.availability_failure_threshold && p.queue_capacity &&
+         p.queue_capacity <= RuntimeOrchestrator::max_queue_capacity;
+}
+
+using Knowledge = wfrac_transport::SchemeKnowledge;
+using Phase = wfrac_device_model::PendingCommandPhase;
+using PendingOutcome = wfrac_device_model::PendingCommandOutcome;
+using Verification = ControlVerificationOutcome;
+
+bool confirmed(Knowledge scheme) {
+  return scheme == Knowledge::http_confirmed || scheme == Knowledge::https_confirmed;
+}
+
+bool matches_intent(const wfrac_device_model::CommandIntent& a,
+                    const wfrac_device_model::CommandIntent& b) {
+  return std::visit([&b](const auto& intent) {
+    const auto* other = std::get_if<std::decay_t<decltype(intent)>>(&b);
+    return other && other->value == intent.value;
+  }, a);
+}
+
 }  // namespace
 
 RuntimeError RuntimeOrchestrator::initialize(RuntimeBindings b, RuntimePolicy p) {
   if (initialized_ || executing_) return RuntimeError::busy;
+  const wfrac_protocol::MutableByteView buffers[] = {
+      b.buffers.request_buffer, {b.buffers.response_buffer.data, b.buffers.response_buffer.size},
+      b.buffers.base64_scratch, b.buffers.raw_aircon_stat, b.control_raw};
   if (!nonempty(b.api_context.api_version) || !nonempty(b.api_context.device_id) ||
       !nonempty(b.api_context.operator_id) || !nonempty(b.aircon_id) || b.time_provider == nullptr ||
       b.clock == nullptr || !nonempty(b.endpoint.host) || b.endpoint.port == 0 ||
       b.endpoint.timeout_ms == 0 || b.scheme_cache == nullptr || b.transport == nullptr ||
-      b.state == nullptr || !valid_buffers(b) || p.poll_interval_ms == 0 ||
-      p.poll_retry_interval_ms == 0 || p.readback_interval_ms == 0 || p.command_deadline_ms == 0 ||
-      p.max_baseline_age_ms == 0 || p.max_poll_attempts == 0 || p.max_readback_attempts == 0 ||
-      p.availability_failure_threshold == 0 || p.queue_capacity == 0 ||
-      p.queue_capacity > max_queue_capacity) return RuntimeError::invalid_argument;
+      b.state == nullptr || !valid_buffers(buffers) || !valid_policy(p)) return RuntimeError::invalid_argument;
   if (b.state->pending.intent.has_value() || b.state->pending.phase !=
       wfrac_device_model::PendingCommandPhase::none) return RuntimeError::state_conflict;
   bindings_ = b;
@@ -62,9 +83,48 @@ RuntimeError RuntimeOrchestrator::initialize(RuntimeBindings b, RuntimePolicy p)
   return RuntimeError::none;
 }
 
+RuntimeError RuntimeOrchestrator::initialize_profiled(ProfiledRuntimeBindings b, RuntimePolicy p) {
+  if (initialized_ || executing_) return RuntimeError::busy;
+  const auto& scratch = b.buffers.scratch;
+  const wfrac_protocol::MutableByteView buffers[] = {
+      b.buffers.request, {b.buffers.response.data, b.buffers.response.size}, scratch.status_id,
+      scratch.base64, scratch.raw, scratch.firm, scratch.wireless, scratch.mcu, b.control_raw};
+  if (!b.binding || b.binding->identity_generation() == 0 || b.binding->bootstrapped() ||
+      !b.time_provider || !b.clock || !nonempty(b.endpoint.host) || !b.endpoint.port ||
+      !b.endpoint.timeout_ms || !b.scheme_cache || !b.transport || !b.state ||
+      !valid_buffers(buffers) || !valid_policy(p) ||
+      (b.scheme_cache->knowledge != Knowledge::unknown && !confirmed(b.scheme_cache->knowledge)))
+    return RuntimeError::invalid_argument;
+  const auto& desired = b.state->desired;
+  if (b.state->pending.intent || b.state->pending.phase != Phase::none || b.state->observed.has_value ||
+      desired.power || desired.mode || desired.fan || desired.target_temperature_centi_celsius ||
+      b.state->availability != wfrac_device_model::AvailabilityState::unknown)
+    return RuntimeError::state_conflict;
+
+  bindings_.time_provider = b.time_provider;
+  bindings_.clock = b.clock;
+  bindings_.endpoint = b.endpoint;
+  bindings_.scheme_cache = b.scheme_cache;
+  bindings_.transport = b.transport;
+  bindings_.state = b.state;
+  bindings_.control_raw = b.control_raw;
+  profile_binding_ = b.binding;
+  profiled_buffers_ = b.buffers;
+  policy_ = p;
+  generation_ = b.binding->identity_generation();
+  scheme_ = b.scheme_cache->knowledge;
+  initialized_ = true;
+  return RuntimeError::none;
+}
+
 RuntimeError RuntimeOrchestrator::enqueue(const wfrac_device_model::CommandIntent& intent) {
   if (!initialized_) return RuntimeError::invalid_argument;
   if (executing_) return RuntimeError::busy;
+  if (profile_binding_) {
+    const auto lifecycle = check_profiled_lifecycle();
+    if (lifecycle != RuntimeError::none) return lifecycle;
+    if (!bootstrap_complete_) return RuntimeError::bootstrap_required;
+  }
   // Validate using the existing semantic mapper, without mutating desired on error.
   wfrac_protocol::CommandState command{};
   if (wfrac_device_model::map_command_intent_to_protocol(intent, &command) !=
@@ -151,82 +211,256 @@ void RuntimeOrchestrator::poll(RuntimeStepReport* r) {
   r->outcome = RuntimeOutcome::observation;
 }
 
+void RuntimeOrchestrator::finish_verification(PendingOutcome outcome) {
+  if (!profile_binding_ || (profiled_session_.binding && bindings_.state->pending.intent &&
+      bindings_.state->pending.phase == Phase::verifying &&
+      matches_intent(*bindings_.state->pending.intent, active_intent_))) {
+    (void)wfrac_device_model::finish_pending_command(outcome, bindings_.state);
+  }
+  session_ = {};
+  profiled_session_ = {};
+}
+
+void RuntimeOrchestrator::retire_profiled(bool owns_state) {
+  lifecycle_fault_ = true;
+  baseline_size_ = 0;
+  queued_ = 0;
+  if (profile_binding_->identity_generation() == generation_) profile_binding_->invalidate_profile();
+  if (owns_state) {
+    finish_verification(PendingOutcome::failed);
+    bindings_.state->observed = {};
+    wfrac_device_model::clear_all_desired(bindings_.state);
+    bindings_.state->availability = wfrac_device_model::AvailabilityState::unknown;
+  } else {
+    profiled_session_ = {};
+  }
+}
+
+RuntimeError RuntimeOrchestrator::check_profiled_lifecycle() {
+  if (lifecycle_fault_) return RuntimeError::profiled_lifecycle_fault;
+  const auto& pending = bindings_.state->pending;
+  const bool owns_state = verifying()
+      ? pending.intent && pending.phase == Phase::verifying && matches_intent(*pending.intent, active_intent_)
+      : !pending.intent && pending.phase == Phase::none;
+  if (!owns_state) {
+    retire_profiled(false);
+    return RuntimeError::state_conflict;
+  }
+  if (profile_binding_->identity_generation() != generation_ ||
+      bindings_.scheme_cache->knowledge != scheme_) {
+    retire_profiled(true);
+    return RuntimeError::profiled_lifecycle_fault;
+  }
+  return RuntimeError::none;
+}
+
+void RuntimeOrchestrator::profiled_read(bool bootstrap, RuntimeStepReport& r) {
+  r.action = bootstrap ? RuntimeAction::bootstrap : RuntimeAction::poll;
+  r.outcome = RuntimeOutcome::failed;
+  baseline_size_ = 0;
+  const BindingEndpoint endpoint{bindings_.endpoint.host, bindings_.endpoint.port};
+  auto& binding = *profile_binding_;
+  const auto& buffers = profiled_buffers_;
+  wfrac_api::ApiRequestView request{};
+  r.binding_error = bootstrap
+      ? binding.build_device_info(endpoint, bindings_.time_provider, buffers.request, &request)
+      : binding.build_status(endpoint, bindings_.time_provider, buffers.request, &request);
+  if (r.binding_error != BindingError::none) {
+    if (bootstrap) {
+      retire_profiled(true);
+      r.error = RuntimeError::profiled_lifecycle_fault;
+    } else {
+      binding.invalidate_profile();
+    }
+    return;
+  }
+  if (!bootstrap) ++poll_attempts_;
+  wfrac_transport::TransportResponse response{};
+  r.transport_error = execute_api_request(request, bindings_.endpoint, bindings_.scheme_cache,
+      bindings_.transport, buffers.response, &response);
+  const wfrac_protocol::ByteView body{buffers.response.data, response.body_size};
+  if (bootstrap) {
+    r.binding_error = binding.adopt_bootstrap(endpoint, r.transport_error, response.http_status,
+                                              body, buffers.response.size);
+    if (r.binding_error != BindingError::none || !confirmed(bindings_.scheme_cache->knowledge)) {
+      retire_profiled(true);
+      r.error = RuntimeError::profiled_lifecycle_fault;
+      return;
+    }
+    generation_ = binding.identity_generation();
+    scheme_ = bindings_.scheme_cache->knowledge;
+    bootstrap_complete_ = true;
+    r.outcome = RuntimeOutcome::accepted;
+    return;
+  }
+
+  wfrac_api::GetAirconStatContents contents{};
+  r.binding_error = binding.adopt_status(endpoint, r.transport_error, response.http_status,
+      body, buffers.response.size, buffers.scratch, &contents);
+  if (binding.identity_generation() != generation_) {
+    retire_profiled(true);
+    r.error = RuntimeError::profiled_lifecycle_fault;
+    return;
+  }
+  if (r.binding_error != BindingError::none) {
+    record_read(false);
+    r.poll_retry_scheduled = transient_read_error(r.transport_error) && poll_attempts_ < policy_.max_poll_attempts;
+    return;
+  }
+  r.observation_error =
+      wfrac_device_model::reconcile_aircon_frame_observation(contents.frame, bindings_.state).error;
+  if (r.observation_error != wfrac_device_model::ObservationMappingError::none) {
+    binding.invalidate_profile();
+    record_read(false);
+    return;
+  }
+  baseline_size_ = contents.raw_aircon_stat_size;
+  record_read(true);
+  r.outcome = RuntimeOutcome::observation;
+}
+
+void RuntimeOrchestrator::readback(RuntimeStepReport& r) {
+  r.action = RuntimeAction::readback;
+  baseline_size_ = 0;
+  Verification outcome;
+  if (profile_binding_) {
+    auto& evidence = r.profiled_verification;
+    outcome = perform_profiled_post_write_readback(*profile_binding_, bindings_.time_provider,
+        bindings_.endpoint, *bindings_.scheme_cache, *bindings_.transport, profiled_buffers_,
+        *bindings_.state, profiled_session_, evidence);
+    r.binding_error = evidence.error;
+    r.transport_error = evidence.transport_error;
+    if (profile_binding_->identity_generation() != generation_) {
+      retire_profiled(true);
+      r.error = RuntimeError::profiled_lifecycle_fault;
+      r.outcome = RuntimeOutcome::failed;
+      return;
+    }
+    baseline_size_ = evidence.validated_raw_size;
+    if (outcome == Verification::readback_request_failure) profile_binding_->invalidate_profile();
+  } else {
+    outcome = perform_post_write_readback(bindings_.api_context, bindings_.aircon_id,
+        bindings_.time_provider, bindings_.endpoint, bindings_.scheme_cache, bindings_.transport,
+        bindings_.buffers, bindings_.state, &session_, &r.verification);
+    baseline_size_ = r.verification.validated_raw_aircon_stat_size;
+  }
+  if (baseline_size_) record_read(true);
+  else if (outcome != Verification::readback_request_failure) record_read(false);
+  r.outcome = outcome == Verification::confirmed ? RuntimeOutcome::confirmed :
+              outcome == Verification::verifying ? RuntimeOutcome::verifying :
+              outcome == Verification::not_confirmed ? RuntimeOutcome::not_confirmed :
+              RuntimeOutcome::failed;
+  if (outcome != Verification::verifying) {
+    session_ = {};
+    profiled_session_ = {};
+  }
+}
+
+void RuntimeOrchestrator::write(uint64_t now, bool& operation_deadline, RuntimeStepReport& r) {
+  r.action = RuntimeAction::write;
+  r.outcome = RuntimeOutcome::failed;
+  const auto storage = profile_binding_ ? profiled_buffers_.scratch.raw : bindings_.buffers.raw_aircon_stat;
+  wfrac_protocol::AirconFrameView frame{};
+  if (wfrac_protocol::parse_aircon_stat({storage.data, baseline_size_}, &frame) !=
+      wfrac_protocol::FrameError::none || !frame.command.crc_valid || !frame.receive.crc_valid) {
+    baseline_size_ = 0;
+    if (profile_binding_) profile_binding_->invalidate_profile();
+    else pop();  // Preserve legacy handling of invalid cached frames.
+    r.mapping_error = wfrac_device_model::ProtocolRequestMappingError::invalid_receive_baseline;
+    return;
+  }
+  const auto intent = queue_[0];
+  pop();
+  std::size_t size = 0;
+  r.mapping_error = wfrac_device_model::build_control_aircon_stat(intent, frame.receive, bindings_.control_raw, &size);
+  if (r.mapping_error != wfrac_device_model::ProtocolRequestMappingError::none) return;
+
+  const wfrac_protocol::ByteView raw{bindings_.control_raw.data, size};
+  operation_deadline = true;
+  command_deadline_ = after(now, policy_.command_deadline_ms);
+  Verification outcome;
+  if (profile_binding_) {
+    active_intent_ = intent;
+    auto& evidence = r.profiled_verification;
+    outcome = begin_profiled_set_aircon_stat_verification(intent, raw, *profile_binding_,
+        bindings_.time_provider, bindings_.endpoint, *bindings_.scheme_cache, *bindings_.transport,
+        {policy_.max_readback_attempts}, profiled_buffers_, *bindings_.state, profiled_session_, evidence);
+    r.binding_error = evidence.error;
+    r.transport_error = evidence.transport_error;
+    if (profile_binding_->profile() == wfrac_api::AccountProfile::unknown) baseline_size_ = 0;
+  } else {
+    baseline_size_ = 0;
+    outcome = begin_set_aircon_stat_verification(intent, raw, bindings_.api_context,
+        bindings_.aircon_id, bindings_.time_provider, bindings_.endpoint, bindings_.scheme_cache,
+        bindings_.transport, {policy_.max_readback_attempts}, bindings_.buffers, bindings_.state,
+        &session_, &r.verification);
+  }
+  if (outcome == Verification::accepted) r.outcome = RuntimeOutcome::accepted;
+}
+
 RuntimeStepReport RuntimeOrchestrator::step() {
   RuntimeStepReport r{};
   if (!initialized_) { r.error = RuntimeError::invalid_argument; return r; }
   if (executing_) { r.error = RuntimeError::busy; return r; }
+  if (profile_binding_) {
+    r.error = check_profiled_lifecycle();
+    if (r.error != RuntimeError::none) return r;
+  }
+  // Guard the profiled clock callback as well as time and transport callbacks.
+  if (profile_binding_) executing_ = true;
   const auto now = bindings_.clock->now_ms();
   if (clock_fault_ || now < last_now_) {
     clock_fault_ = true;
     r.error = RuntimeError::clock_regressed;
+    if (profile_binding_) {
+      retire_profiled(true);
+      executing_ = false;
+    }
     return r;
   }
   last_now_ = now;
-  if (bindings_.state->pending.intent.has_value() != session_.write_accepted ||
-      (session_.write_accepted && bindings_.state->pending.phase !=
-       wfrac_device_model::PendingCommandPhase::verifying)) {
+  if (!profile_binding_ &&
+      (bindings_.state->pending.intent.has_value() != session_.write_accepted ||
+       (session_.write_accepted && bindings_.state->pending.phase != Phase::verifying))) {
     r.error = RuntimeError::state_conflict;
     return r;
   }
   executing_ = true;
   bool operation_deadline = false;
-  if (session_.write_accepted) {
+  if (profile_binding_ && !bootstrap_complete_) {
+    profiled_read(true, r);
+  } else if (verifying()) {
     if (now >= command_deadline_) {
       r.action = RuntimeAction::expire_command;
       r.outcome = RuntimeOutcome::timed_out;
-      (void)wfrac_device_model::finish_pending_command(
-          wfrac_device_model::PendingCommandOutcome::timed_out, bindings_.state);
-      session_ = {};
+      finish_verification(PendingOutcome::timed_out);
     } else if (now >= next_readback_) {
       operation_deadline = true;
-      r.action = RuntimeAction::readback;
-      baseline_size_ = 0;
-      const auto outcome = perform_post_write_readback(bindings_.api_context, bindings_.aircon_id,
-          bindings_.time_provider, bindings_.endpoint, bindings_.scheme_cache, bindings_.transport,
-          bindings_.buffers, bindings_.state, &session_, &r.verification);
-      baseline_size_ = r.verification.validated_raw_aircon_stat_size;
-      if (baseline_size_ != 0) record_read(true);
-      else if (outcome != ControlVerificationOutcome::readback_request_failure) record_read(false);
-      r.outcome = outcome == ControlVerificationOutcome::confirmed ? RuntimeOutcome::confirmed :
-                  outcome == ControlVerificationOutcome::verifying ? RuntimeOutcome::verifying :
-                  outcome == ControlVerificationOutcome::not_confirmed ? RuntimeOutcome::not_confirmed :
-                  RuntimeOutcome::failed;
-      if (outcome != ControlVerificationOutcome::verifying) session_ = {};
+      readback(r);
     }
   } else if (queued_ != 0 && !desired_present(queue_[0])) {
     r.action = RuntimeAction::discard_satisfied;
     pop();
-  } else if (queued_ != 0 && baseline_size_ != 0 && now - baseline_at_ <= policy_.max_baseline_age_ms) {
-    r.action = RuntimeAction::write;
-    r.outcome = RuntimeOutcome::failed;
-    wfrac_protocol::AirconFrameView frame{};
-    std::size_t size = 0;
-    const auto intent = queue_[0];
-    pop();  // A dispatched write is consumed even if its outcome is ambiguous.
-    if (wfrac_protocol::parse_aircon_stat({bindings_.buffers.raw_aircon_stat.data, baseline_size_}, &frame) !=
-        wfrac_protocol::FrameError::none || !frame.command.crc_valid || !frame.receive.crc_valid) {
+  } else {
+    if (profile_binding_ && baseline_size_ && now - baseline_at_ > policy_.max_baseline_age_ms)
       baseline_size_ = 0;
-      r.mapping_error = wfrac_device_model::ProtocolRequestMappingError::invalid_receive_baseline;
-    } else {
-      r.mapping_error = wfrac_device_model::build_control_aircon_stat(intent, frame.receive, bindings_.control_raw, &size);
-      if (r.mapping_error == wfrac_device_model::ProtocolRequestMappingError::none) {
-        baseline_size_ = 0;  // A possibly delivered write invalidates the old compatibility baseline.
-        operation_deadline = true;
-        command_deadline_ = after(now, policy_.command_deadline_ms);
-        const auto outcome = begin_set_aircon_stat_verification(intent, {bindings_.control_raw.data, size},
-            bindings_.api_context, bindings_.aircon_id, bindings_.time_provider, bindings_.endpoint,
-            bindings_.scheme_cache, bindings_.transport, {policy_.max_readback_attempts}, bindings_.buffers,
-            bindings_.state, &session_, &r.verification);
-        if (outcome == ControlVerificationOutcome::accepted) r.outcome = RuntimeOutcome::accepted;
-      }
+    const bool fresh = baseline_size_ && now - baseline_at_ <= policy_.max_baseline_age_ms;
+    if (queued_ != 0 && fresh && (!profile_binding_ ||
+        profile_binding_->admit_write({bindings_.endpoint.host, bindings_.endpoint.port}) == BindingError::none)) {
+      write(now, operation_deadline, r);
+    } else if (now >= next_poll_) {
+      if (profile_binding_) profiled_read(false, r);
+      else poll(&r);
     }
-  } else if (now >= next_poll_) {
-    poll(&r);
   }
   const auto end = bindings_.clock->now_ms();
   if (end < now) {
     clock_fault_ = true;
     r.error = RuntimeError::clock_regressed;
+    if (profile_binding_ && !lifecycle_fault_) {
+      const auto lifecycle = check_profiled_lifecycle();
+      if (lifecycle == RuntimeError::none) retire_profiled(true);
+    }
   } else {
     last_now_ = end;
     if (baseline_size_ != 0 && (r.outcome == RuntimeOutcome::observation || r.action == RuntimeAction::readback))
@@ -240,9 +474,7 @@ RuntimeStepReport RuntimeOrchestrator::step() {
       next_poll_ = after(end, policy_.poll_interval_ms);
     }
     if (operation_deadline && end >= command_deadline_) {
-      (void)wfrac_device_model::finish_pending_command(
-          wfrac_device_model::PendingCommandOutcome::timed_out, bindings_.state);
-      session_ = {};
+      finish_verification(PendingOutcome::timed_out);
       r.outcome = RuntimeOutcome::timed_out;
     }
   }
