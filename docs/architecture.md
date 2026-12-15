@@ -151,3 +151,15 @@ retire the association and prevent replay. Recovery requires a fresh instance.
 The legacy mode remains available with its existing behavior. This integration
 is PROJECT_POLICY / INFERRED and has synthetic host coverage. Production wiring,
 registration and hardware verification remain pending.
+
+The ESP-IDF compile-smoke target also contains a rooted, compile/link-only
+profiled consumer. Its noncopyable local owner keeps the binding, independent
+ID storage, endpoint strings, nine distinct buffers, scheme cache, state and
+adapters alive for the runtime's lifetime. The fixed capacities and identities
+are synthetic examples, not production limits or credentials. The monotonic
+seam converts ESP timer microseconds to milliseconds; it is separate from the
+default-unavailable Unix time provider. The linker roots only the smoke witness
+and checks defined symbols in the final C3/C6 smoke ELF. `app_main` remains
+empty. Retention proves linkage only. No initialization, step, enqueue, timer
+sampling, transport I/O, time adoption, scheduler, registration, persistence,
+Matter, flash or hardware execution is established by this witness.
