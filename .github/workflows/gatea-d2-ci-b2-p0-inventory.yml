@@ -19,6 +19,8 @@ jobs:
       - name: Collect passive inventory and seal synthetic evidence
         id: evidence
         shell: bash
+        env:
+          P0_CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
           umask 077
@@ -314,6 +316,10 @@ jobs:
               return value
 
           def main():
+              # Actions expression comparison ignores case. Compare the input
+              # as data before reading runner metadata or preparing evidence.
+              if os.environ.get("P0_CONFIRMATION") != "WFRAC-PROD-P2-B2-P0":
+                  raise SystemExit("P0 confirmation must match exactly")
               phase = "identity"
               started = utc_now()
               try:
@@ -369,6 +375,7 @@ jobs:
               main()
           PY
       - name: Upload sealed evidence
+        if: ${{ success() && steps.evidence.outputs.root != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gatea-d2-b2-p0-${{ github.run_id }}-${{ github.run_attempt }}

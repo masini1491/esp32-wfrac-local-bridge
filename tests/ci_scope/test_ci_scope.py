@@ -646,6 +646,31 @@ class PassiveInventoryTests(unittest.TestCase):
         self.assertNotIn("cgroup.procs", self.probe["CGROUP_FIELDS"])
         self.assertNotIn("cgroup.kill", self.probe["CGROUP_FIELDS"])
 
+    def test_confirmation_is_exact_before_any_evidence_work(self):
+        self.assertIn("P0_CONFIRMATION: ${{ inputs.confirmation }}", self.workflow)
+        self.assertEqual(self.workflow.count("inputs.confirmation"), 2)
+        self.assertIn("if: ${{ success() && steps.evidence.outputs.root != '' }}", self.workflow)
+        mock = unittest.mock.Mock
+        for value in ("wfrac-prod-p2-b2-p0", "Wfrac-PROD-P2-B2-P0", " WFRAC-PROD-P2-B2-P0",
+                      "WFRAC-PROD-P2-B2-P0 ", "", None):
+            env = {} if value is None else {"P0_CONFIRMATION": value}
+            clock, inventory, seal, scratch = (mock() for _ in range(4))
+            with self.subTest(value=value), patch.dict(
+                    self.probe, os=SimpleNamespace(environ=env), utc_now=clock,
+                    collect_inventory=inventory, seal=seal, tempfile=SimpleNamespace(mkdtemp=scratch)):
+                with self.assertRaisesRegex(SystemExit, "^P0 confirmation must match exactly$"):
+                    self.probe["main"]()
+                for operation in (clock, inventory, seal, scratch):
+                    operation.assert_not_called()
+
+        # Stop with a synthetic marker at the first post-confirmation operation.
+        clock = mock(side_effect=RuntimeError("accepted confirmation"))
+        with patch.dict(self.probe, os=SimpleNamespace(environ={"P0_CONFIRMATION": "WFRAC-PROD-P2-B2-P0"}),
+                        utc_now=clock):
+            with self.assertRaisesRegex(RuntimeError, "^accepted confirmation$"):
+                self.probe["main"]()
+            clock.assert_called_once_with()
+
     def test_package_and_sanitization(self):
         query = self.probe["sudo_package"]
         for raw, status in ((b"ii \t1.9.15p5-3ubuntu5\n", "OBSERVED_AVAILABLE"),
