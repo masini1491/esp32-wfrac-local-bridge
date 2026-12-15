@@ -46,6 +46,23 @@ struct RuntimeBindings {
   wfrac_protocol::MutableByteView control_raw{};
 };
 
+// Binding is initialized by the caller without bootstrap. Its private ID
+// storage must be separate from the nine buffers below. Keep all storage,
+// endpoint strings and objects alive and serialize access for this lifetime.
+// Start with no observation, desired state or pending command and unknown
+// availability. A retired association requires a fresh orchestrator.
+struct ProfiledRuntimeBindings {
+  ProfiledDeviceBinding* binding = nullptr;
+  wfrac_api::ITimeProvider* time_provider = nullptr;
+  IMonotonicClock* clock = nullptr;
+  ClientEndpoint endpoint{};
+  wfrac_transport::SchemeCache* scheme_cache = nullptr;
+  wfrac_transport::ITransport* transport = nullptr;
+  wfrac_device_model::DeviceState* state = nullptr;
+  ProfiledVerificationBuffers buffers{};
+  wfrac_protocol::MutableByteView control_raw{};
+};
+
 enum class RuntimeError {
   none,
   invalid_argument,
@@ -54,8 +71,10 @@ enum class RuntimeError {
   clock_regressed,
   state_conflict,
   response_identity_mismatch,
+  bootstrap_required,
+  profiled_lifecycle_fault,
 };
-enum class RuntimeAction { idle, poll, write, readback, expire_command, discard_satisfied };
+enum class RuntimeAction { idle, poll, write, readback, expire_command, discard_satisfied, bootstrap };
 enum class RuntimeOutcome { idle, observation, accepted, verifying, confirmed, not_confirmed,
                             failed, timed_out };
 
@@ -72,6 +91,8 @@ struct RuntimeStepReport {
       wfrac_device_model::ProtocolRequestMappingError::none;
   ControlVerificationReport verification{};
   bool poll_retry_scheduled = false;
+  BindingError binding_error = BindingError::none;
+  ProfiledVerificationReport profiled_verification{};
 };
 
 // Deterministic synchronous step core, not a scheduler/thread/task. Each step
@@ -89,15 +110,22 @@ class RuntimeOrchestrator final {
   RuntimeOrchestrator(const RuntimeOrchestrator&) = delete;
   RuntimeOrchestrator& operator=(const RuntimeOrchestrator&) = delete;
   RuntimeError initialize(RuntimeBindings bindings, RuntimePolicy policy);
+  RuntimeError initialize_profiled(ProfiledRuntimeBindings bindings, RuntimePolicy policy);
   RuntimeError enqueue(const wfrac_device_model::CommandIntent& intent);
   RuntimeStepReport step();
   std::size_t queued_commands() const { return queued_; }
-  bool verifying() const { return session_.write_accepted; }
+  bool verifying() const { return session_.write_accepted || profiled_session_.binding != nullptr; }
 
  private:
   void pop();
   void record_read(bool success);
   void poll(RuntimeStepReport* report);
+  void profiled_read(bool bootstrap, RuntimeStepReport& report);
+  void readback(RuntimeStepReport& report);
+  void write(uint64_t now, bool& operation_deadline, RuntimeStepReport& report);
+  void finish_verification(wfrac_device_model::PendingCommandOutcome outcome);
+  RuntimeError check_profiled_lifecycle();
+  void retire_profiled(bool owns_state);
   bool desired_present(const wfrac_device_model::CommandIntent& intent) const;
   RuntimeBindings bindings_{};
   RuntimePolicy policy_{};
@@ -112,6 +140,14 @@ class RuntimeOrchestrator final {
   uint64_t next_readback_ = 0;
   uint64_t command_deadline_ = 0;
   PostWriteVerificationSession session_{};
+  ProfiledDeviceBinding* profile_binding_ = nullptr;
+  ProfiledVerificationBuffers profiled_buffers_{};
+  ProfiledVerificationSession profiled_session_{};
+  wfrac_device_model::CommandIntent active_intent_{};
+  uint64_t generation_ = 0;
+  wfrac_transport::SchemeKnowledge scheme_{};
+  bool bootstrap_complete_ = false;
+  bool lifecycle_fault_ = false;
   bool initialized_ = false;
   bool executing_ = false;
   bool clock_fault_ = false;

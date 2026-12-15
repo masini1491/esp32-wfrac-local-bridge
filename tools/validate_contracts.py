@@ -431,6 +431,32 @@ def validate(contract: dict[str, Any]) -> None:
     require(api["result_semantics"] == "command_specific", "api_envelope.result_semantics: must be command-specific")
     require(api["request_fields"]["contents"]["required"] is False, "api_envelope.contents: must be optional")
     binding = api.get("profiled_device_binding")
+    runtime = api.get("profiled_runtime_integration")
+    runtime_expected = {
+        "mode": "explicit_fixed_opt_in",
+        "execution": "caller_driven_step",
+        "logical_operations_per_step": 1,
+        "bootstrap": "once_api1_client_existing_scheme_fallback",
+        "bootstrap_physical_attempts_max": 2,
+        "read_retry": "bounded_transient_only_confirmed_scheme",
+        "write_physical_attempts_max": 1,
+        "status": "http200_result0_exact_id_dual_crc",
+        "baseline": "fresh_mapped_receive_same_generation_and_scheme",
+        "write_admission": "known_profile_v2_requires_bootstrap_mac",
+        "lifecycle_fault": "retire_owned_state_no_rebind_or_replay",
+        "automatic_rebind": False,
+        "automatic_replay": False,
+        "automatic_registration": False,
+        "legacy_runtime_changed": False,
+        "platform_dependency": False,
+        "autonomous_scheduler": False,
+        "hardware_validation": "HARDWARE_TEST_PENDING",
+    }
+    require(isinstance(runtime, dict), "profiled runtime: required object")
+    require(runtime.keys() == runtime_expected.keys(), "profiled runtime: exact keys required")
+    for key, value in runtime_expected.items():
+        require(type(runtime[key]) is type(value) and runtime[key] == value,
+                f"profiled runtime.{key}: mismatch")
     control = api.get("profiled_control_verification")
     require(isinstance(control, dict), "profiled control: required object")
     control_expected = {
