@@ -20,7 +20,7 @@
 
 Domoticz 修正以寫入 result 0 判定接受。格式拒絕例為 20、2、10，忙碌或拒絕例為 1、11、12。2 的意義仍須依命令與版本確認。該來源另報 getAirconStat 回傳 1，與下文 **CONFIRMED_LOCAL** 010/131 的 0 不同。現有 control_verification.cpp 對寫入和讀回均要求 0。讀取相容性 **UNKNOWN**，保留現行判定、CRC 與讀回要求，不做跨版本重送。
 
-既有 ApiClientContext 與 builder 維持 legacy 行為。新的 ProfiledApiContext 接受 caller 提供的 typed profile，讀取使用 V1 封裝，V2 寫入使用模組 MAC，僅 set 的頂層加入整數 opemode 0。UNKNOWN 寫入在取樣時間前拒絕。這是 PROJECT_POLICY，不是 runtime 授權或硬體接受證據。獨立 opt-in parser 提供韌體 metadata，portable build-only binding 已保守要求同 endpoint 的 HTTP 200／result 0 與 status identity 精確一致。caller 關聯不代表 authentication 或 freshness，不由 airconId 推論 MAC；runtime 取得、派送、控制與註冊仍待後續整合。legacy parser 不變，machine-readable 原有帳戶與封裝規則限 legacy/V1。
+既有 ApiClientContext 與 builder 維持 legacy 行為。新的 ProfiledApiContext 接受 caller 提供的 typed profile，讀取使用 V1 封裝，V2 寫入使用模組 MAC，僅 set 的頂層加入整數 opemode 0。UNKNOWN 寫入在取樣時間前拒絕。這是 PROJECT_POLICY / INFERRED，不代表硬體接受。獨立 opt-in parser 提供韌體 metadata，portable build-only binding 保守要求同 endpoint 的 HTTP 200／result 0 與 status identity 精確一致。獨立 opt-in verifier 已支援 caller 排程的寫入與讀回，legacy caller 和 runtime 保持既有行為；R4-C runtime wiring、註冊及硬體驗證仍待後續整合。caller 關聯不代表 authentication、freshness 或實體致動，不由 airconId 推論 MAC。legacy parser 不變，machine-readable 原有帳戶與封裝規則限 legacy/V1。
 
 ## Scope
 
