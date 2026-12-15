@@ -2,10 +2,12 @@
 import base64
 import collections
 import copy
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 from textwrap import dedent
 from types import SimpleNamespace
 import unittest
@@ -292,6 +294,17 @@ class PortableBuildLinkWorkflowTests(unittest.TestCase):
 
 
 class EventTests(unittest.TestCase):
+    def test_passive_inventory_pr_is_exact_and_preserves_full_matrix(self):
+        path = ".github/workflows/gatea-d2-ci-b2-p0-inventory.yml"
+        paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
+        event, _, _, get = self.fixtures(paths)
+        self.assertEqual(scope.plan("pull_request", event, REPO, get),
+                         dict(dns=False, callback=False, compile=False))
+        self.assertTrue(all(scope.classify([path + ".bak"]).values()))
+        self.assertEqual(scope.classify([path, "firmware/x"]), dict(dns=False, callback=False, compile=True))
+        event, _, _, get = self.fixtures(paths, ["ci/full-matrix"])
+        self.assertTrue(all(scope.plan("pull_request", event, REPO, get).values()))
+
     def test_rootless_probe_pr_preserves_sdk_routing(self):
         path = ".github/workflows/gatea-d2-ci-rootless-probe.yml"
         paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
@@ -602,6 +615,177 @@ class RootlessProbeTests(unittest.TestCase):
         if case == "exec_denied":
             self.assertFalse(run["launched"])
             self.assertEqual(run["errno"], 13)
+
+
+
+class PassiveInventoryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        workflow = Path(__file__).parents[2] / scope.PASSIVE_INVENTORY_WORKFLOW
+        text = workflow.read_text(encoding="utf-8")
+        cls.workflow = text
+        body = text.split("<<'PY'\n", 1)[1].split("\n          PY\n", 1)[0]
+        cls.probe = {"__name__": "passive_inventory_test"}
+        exec(compile(dedent(body), str(workflow), "exec"), cls.probe)
+
+    def test_dispatch_and_operations(self):
+        header, body = self.workflow.split("          set -euo pipefail", 1)
+        self.assertIn("\non:\n  workflow_dispatch:\n", header)
+        self.assertNotRegex(header, r"(?m)^  (pull_request|push|schedule|workflow_run):")
+        for literal in ("github.event_name == 'workflow_dispatch'", "github.ref == 'refs/heads/main'",
+                        "github.run_attempt == '1'", "inputs.confirmation == 'WFRAC-PROD-P2-B2-P0'",
+                        "permissions: {}", "runs-on: ubuntu-24.04", "timeout-minutes: 5"):
+            self.assertIn(literal, header)
+        self.assertEqual(self.probe["PACKAGE_COMMAND"][0], "/usr/bin/dpkg-query")
+        self.assertEqual(self.probe["PACKAGE_COMMAND"][-2:], ("--", "sudo"))
+        self.assertEqual(body.count("subprocess.Popen("), 1)
+        self.assertNotRegex(body, r"\bos\.(system|exec\w+|fork|unshare|setns|setuid)\(")
+        self.assertNotRegex(body, r"\b(socket|urllib|shutil)\.")
+        self.assertEqual(set(self.probe["METADATA_PATHS"].values()),
+                         {Path(p) for p in ("/usr/bin/sudo", "/etc/sudoers", "/etc/sudoers.d", "/etc/sudo.conf")})
+        self.assertNotIn("cgroup.procs", self.probe["CGROUP_FIELDS"])
+        self.assertNotIn("cgroup.kill", self.probe["CGROUP_FIELDS"])
+
+    def test_confirmation_is_exact_before_any_evidence_work(self):
+        self.assertIn("P0_CONFIRMATION: ${{ inputs.confirmation }}", self.workflow)
+        self.assertEqual(self.workflow.count("inputs.confirmation"), 2)
+        self.assertIn("if: ${{ success() && steps.evidence.outputs.root != '' }}", self.workflow)
+        mock = unittest.mock.Mock
+        for value in ("wfrac-prod-p2-b2-p0", "Wfrac-PROD-P2-B2-P0", " WFRAC-PROD-P2-B2-P0",
+                      "WFRAC-PROD-P2-B2-P0 ", "", None):
+            env = {} if value is None else {"P0_CONFIRMATION": value}
+            clock, inventory, seal, scratch = (mock() for _ in range(4))
+            with self.subTest(value=value), patch.dict(
+                    self.probe, os=SimpleNamespace(environ=env), utc_now=clock,
+                    collect_inventory=inventory, seal=seal, tempfile=SimpleNamespace(mkdtemp=scratch)):
+                with self.assertRaisesRegex(SystemExit, "^P0 confirmation must match exactly$"):
+                    self.probe["main"]()
+                for operation in (clock, inventory, seal, scratch):
+                    operation.assert_not_called()
+
+        # Stop with a synthetic marker at the first post-confirmation operation.
+        clock = mock(side_effect=RuntimeError("accepted confirmation"))
+        with patch.dict(self.probe, os=SimpleNamespace(environ={"P0_CONFIRMATION": "WFRAC-PROD-P2-B2-P0"}),
+                        utc_now=clock):
+            with self.assertRaisesRegex(RuntimeError, "^accepted confirmation$"):
+                self.probe["main"]()
+            clock.assert_called_once_with()
+
+    def test_package_and_sanitization(self):
+        query = self.probe["sudo_package"]
+        for raw, status in ((b"ii \t1.9.15p5-3ubuntu5\n", "OBSERVED_AVAILABLE"),
+                            (b"hi \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"ri \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"pi \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"ui \t1.0\n", "OBSERVED_AVAILABLE"),
+                            (b"rc \t1.0\n", "OBSERVED_ABSENT"),
+                            (b"pn \t\n", "OBSERVED_ABSENT"),
+                            (b"iU \t1.0\n", "UNKNOWN"),
+                            (b"iW \t1.0\n", "UNKNOWN"),
+                            (b"it \t1.0\n", "UNKNOWN"),
+                            (b"iH \t1.0\n", "UNKNOWN"),
+                            (b"iF \t1.0\n", "UNKNOWN"),
+                            (b"hiR\t1.0\n", "UNKNOWN"),
+                            (b"rcR\t1.0\n", "UNKNOWN"),
+                            (b"xi \t1.0\n", "UNKNOWN"),
+                            (b"ix \t1.0\n", "UNKNOWN"),
+                            (b"iiX\t1.0\n", "UNKNOWN"),
+                            (b"ii \tPRIVATE_TOKEN!abc\n", "UNKNOWN"),
+                            (b"ii \t\n", "UNKNOWN")):
+            with self.subTest(raw=raw):
+                result = query(lambda: (0, raw))
+                self.assertEqual(result["status"], status)
+                self.assertNotIn("PRIVATE_TOKEN", repr(result))
+        self.assertEqual(query(lambda: (1, b""))["status"], "UNKNOWN")
+        for error, status in ((PermissionError(13, "secret"), "BLOCKED"),
+                              (ValueError("overflow"), "UNKNOWN"),
+                              (subprocess.TimeoutExpired(["mock"], 2), "BLOCKED")):
+            def fail():
+                raise error
+            self.assertEqual(query(fail)["status"], status)
+
+    def test_metadata_reader_fails_closed(self):
+        for sample, status in (("42\n", "OBSERVED_AVAILABLE"), ("secret\n", "UNKNOWN"),
+                               (FileNotFoundError(), "OBSERVED_ABSENT"),
+                               (PermissionError(13, "secret"), "BLOCKED"),
+                               (ValueError("oversize"), "UNKNOWN")):
+            def mocked(*_args):
+                if isinstance(sample, Exception):
+                    raise sample
+                return sample
+            with self.subTest(sample=sample), patch.dict(self.probe, read_proc=mocked):
+                result = self.probe["metadata"]("/synthetic", r"[0-9]+")
+                self.assertEqual(result["status"], status)
+                self.assertNotIn("secret", repr(result))
+
+    def test_cgroup_scope_and_residual(self):
+        mount = "1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+        for member, outcome in (("0::/runner/x\n", "OBSERVED_AVAILABLE"),
+                                ("2:cpu,cpuacct:/legacy\n0::/runner/x\n", "OBSERVED_AVAILABLE"),
+                                ("1:cpu:/runner\n", "OBSERVED_ABSENT"),
+                                ("2:cpu,cpuacct:/legacy\n1:name=systemd:/\n", "OBSERVED_ABSENT"),
+                                ("", "UNKNOWN"),
+                                ("\n", "UNKNOWN"),
+                                ("1:cpu:/runner", "UNKNOWN"),
+                                ("garbage\n", "UNKNOWN"),
+                                ("1:cpu:\n", "UNKNOWN"),
+                                ("1::/runner\n", "UNKNOWN"),
+                                ("0:cpu:/runner\n", "UNKNOWN"),
+                                ("1:cpu:/runner\n1:memory:/other\n", "UNKNOWN"),
+                                ("1:cpu:/runner\n2:cpu:/other\n", "UNKNOWN"),
+                                ("1:cpu,cpu:/runner\n", "UNKNOWN"),
+                                ("0::/runner/x\n1:cpu:\n", "UNKNOWN"),
+                                ("0::/runner/../other\n", "UNKNOWN"),
+                                ("0::/runner\n0::/other\n", "UNKNOWN")):
+            paths = []
+            def read(path, limit=256):
+                if path == "/proc/self/cgroup":
+                    return member
+                if path == "/proc/self/mountinfo":
+                    return mount
+                paths.append(path)
+                return "invalid"
+            with self.subTest(member=member), patch.dict(self.probe, read_proc=read,
+                    file_metadata=lambda _: {"status": "OBSERVED_AVAILABLE"}), patch.object(
+                    type(Path()), "resolve", lambda path, **_: path):
+                result = self.probe["own_cgroup"]()
+                self.assertEqual(result["status"], outcome)
+                if outcome == "OBSERVED_AVAILABLE":
+                    self.assertEqual(set(paths), {Path("/sys/fs/cgroup/runner/x") / key
+                                                  for key in self.probe["CGROUP_FIELDS"]})
+                    self.assertEqual(result["delegation"]["status"], "UNKNOWN")
+                    self.assertNotIn("/runner/x", repr(result))
+                else:
+                    self.assertFalse(paths)
+
+    def test_manifest_binds_exact_bytes(self):
+        payload = {}
+        class MemoryPath:
+            def __init__(self, name=""):
+                self.name = name
+            def __truediv__(self, name):
+                return MemoryPath(name)
+            def iterdir(self):
+                return map(MemoryPath, payload)
+            def is_symlink(self):
+                return False
+            def stat(self):
+                return SimpleNamespace(st_size=len(payload[self.name]), st_mode=0o600)
+            def read_bytes(self):
+                return payload[self.name]
+        with patch.dict(self.probe, write_atomic=lambda path, data: payload.update({path.name: data})):
+            manifest_row, fixture_row = self.probe["seal"](MemoryPath(), {"attempt": "1"}, {"schema": 1})
+        self.assertEqual(set(payload), {"manifest.json", "inventory.json", "fixture.bin"})
+        self.assertEqual(payload["fixture.bin"], bytes.fromhex("50302d42000a0d0ae99baa80ff"))
+        manifest = json.loads(payload["manifest.json"])
+        self.assertEqual(manifest["identity"], {"attempt": "1"})
+        self.assertEqual(manifest["schema"], 1)
+        self.assertEqual(len(manifest["members"]), 2)
+        self.assertIn(fixture_row, manifest["members"])
+        for member in [manifest_row, *manifest["members"]]:
+            data = payload[member["path"]]
+            self.assertEqual(member["bytes"], len(data))
+            self.assertEqual(member["sha256"], hashlib.sha256(data).hexdigest())
 
 
 class SummaryTests(unittest.TestCase):

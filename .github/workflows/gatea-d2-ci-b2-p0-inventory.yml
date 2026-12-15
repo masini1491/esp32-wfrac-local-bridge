@@ -1,0 +1,387 @@
+name: Gate A D2 P0 passive inventory
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Enter WFRAC-PROD-P2-B2-P0 to authorize this passive inventory
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  inventory:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.confirmation == 'WFRAC-PROD-P2-B2-P0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect passive inventory and seal synthetic evidence
+        id: evidence
+        shell: bash
+        env:
+          P0_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -I -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import platform
+          import re
+          import selectors
+          import stat
+          import subprocess
+          import tempfile
+          import time
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          AVAILABLE = "OBSERVED_AVAILABLE"
+          ABSENT = "OBSERVED_ABSENT"
+          BLOCKED = "BLOCKED"
+          UNKNOWN = "UNKNOWN"
+          EXPECTED_HEX = "50302d42000a0d0ae99baa80ff"
+          EXPECTED_LENGTH = 13
+          STATUS_KEYS = {
+              "Uid", "Gid", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb",
+              "NoNewPrivs", "Seccomp", "Seccomp_filters",
+          }
+
+          def utc_now():
+              return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+          def receipt(status, **fields):
+              return {"status": status, **fields}
+
+          def read_proc(path, limit=256):
+              with Path(path).open("rb") as stream:
+                  raw = stream.read(limit + 1)
+              if len(raw) > limit:
+                  raise ValueError("metadata limit exceeded")
+              return raw.decode("ascii")
+
+          def metadata(path, pattern):
+              try:
+                  value = read_proc(path).strip()
+              except FileNotFoundError:
+                  return receipt(ABSENT, reason="path_missing")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="read_failed", errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="malformed_or_oversize")
+              if not re.fullmatch(pattern, value):
+                  return receipt(UNKNOWN, reason="malformed_or_oversize")
+              return receipt(AVAILABLE, value=value)
+
+          def process_status():
+              result = {key: receipt(UNKNOWN) for key in STATUS_KEYS}
+              try:
+                  lines = read_proc("/proc/self/status", 16384).splitlines()
+              except OSError as exc:
+                  return {key: receipt(BLOCKED, errno=exc.errno) for key in STATUS_KEYS}
+              except ValueError:
+                  return result
+              for line in lines:
+                  key, _, raw = line.partition(":")
+                  value = raw.strip()
+                  if key in result and re.fullmatch(r"[0-9a-fA-F \t]{1,80}", value):
+                      result[key] = receipt(AVAILABLE, value=value)
+              return result
+
+          CGROUP = Path("/sys/fs/cgroup")
+          CONTROLLER = r"(?:cpu|cpuset|io|memory|pids|rdma|misc|hugetlb|dmem)"
+          CONTROLLERS = rf"(?:{CONTROLLER}(?: {CONTROLLER})*)?"
+          CGROUP_FIELDS = {
+              "cgroup.controllers": CONTROLLERS,
+              "cgroup.subtree_control": CONTROLLERS,
+              "cgroup.type": r"domain(?: threaded| invalid)?|threaded",
+              "cgroup.max.depth": r"max|[0-9]+",
+              "cgroup.max.descendants": r"max|[0-9]+",
+              "cgroup.events": r"populated [01](?:\nfrozen [01])?",
+              "pids.max": r"max|[0-9]+",
+              "memory.max": r"max|[0-9]+",
+              "cpu.max": r"(?:max|[0-9]+) [0-9]+",
+          }
+          METADATA_PATHS = {
+              "sudo_program": Path("/usr/bin/sudo"), "sudoers": Path("/etc/sudoers"),
+              "sudoers_directory": Path("/etc/sudoers.d"), "sudo_config": Path("/etc/sudo.conf"),
+          }
+          PACKAGE_COMMAND = ("/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev}\t${Version}\n", "--", "sudo")
+
+          def file_metadata(path):
+              try:
+                  info = path.lstat()
+              except FileNotFoundError:
+                  return receipt(ABSENT, reason="path_missing")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="stat_failed", errno=exc.errno)
+              kind = ("file" if stat.S_ISREG(info.st_mode) else
+                      "directory" if stat.S_ISDIR(info.st_mode) else "other")
+              if kind == "other":
+                  return receipt(UNKNOWN, reason="unexpected_file_type")
+              return receipt(AVAILABLE, kind=kind, owner=info.st_uid, group=info.st_gid,
+                             mode=format(stat.S_IMODE(info.st_mode), "04o"),
+                             readable_hint=os.access(path, os.R_OK),
+                             writable_hint=os.access(path, os.W_OK))
+
+          def query_package():
+              # The only subprocess is a fixed local package metadata query.
+              deadline = time.monotonic() + 2
+              with subprocess.Popen(PACKAGE_COMMAND, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}) as proc:
+                  try:
+                      output = bytearray()
+                      with selectors.DefaultSelector() as poll:
+                          poll.register(proc.stdout, selectors.EVENT_READ)
+                          while True:
+                              remaining = deadline - time.monotonic()
+                              if remaining <= 0 or not poll.select(remaining):
+                                  raise subprocess.TimeoutExpired(PACKAGE_COMMAND, 2)
+                              chunk = os.read(proc.stdout.fileno(), 257 - len(output))
+                              if not chunk:
+                                  break
+                              output.extend(chunk)
+                              if len(output) > 256:
+                                  raise ValueError("package_output_limit")
+                      code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                      return code, bytes(output)
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+
+          def sudo_package(query=query_package):
+              try:
+                  code, raw = query()
+              except subprocess.TimeoutExpired:
+                  return receipt(BLOCKED, reason="package_query_timeout")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="package_query_unavailable", errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="package_output_limit")
+              if len(raw) > 256:
+                  return receipt(UNKNOWN, reason="package_output_limit")
+              if code != 0:
+                  # Exit 1 does not independently prove package absence.
+                  return receipt(UNKNOWN, reason="package_query_failed", exit=code)
+              match = re.fullmatch(
+                  rb"([uihrp])([ncHUFWti])([ R])\t([0-9][a-zA-Z0-9.+:~_-]{0,95}|)\n", raw)
+              if match is None:
+                  return receipt(UNKNOWN, reason="unrecognized_package_record")
+              _, status, error, version = match.groups()
+              if error != b" ":
+                  return receipt(UNKNOWN, reason="package_error_flag")
+              if status in (b"n", b"c"):
+                  return receipt(ABSENT, reason="package_not_installed")
+              if status != b"i":
+                  return receipt(UNKNOWN, reason="package_state_incomplete")
+              if not version:
+                  return receipt(UNKNOWN, reason="version_missing")
+              return receipt(AVAILABLE, version=version.decode("ascii"))
+
+          def unified_membership(text):
+              if not text or not text.endswith("\n"):
+                  raise ValueError("empty or incomplete membership")
+              seen_ids, seen_controllers = set(), set()
+              unified_path = None
+              for line in text[:-1].split("\n"):
+                  row = line.split(":", 2)
+                  if len(row) != 3:
+                      raise ValueError("invalid membership record")
+                  hierarchy, controllers, path = row
+                  if (not re.fullmatch(r"0|[1-9][0-9]{0,9}", hierarchy)
+                          or hierarchy in seen_ids
+                          or (path != "/" and not re.fullmatch(
+                              r"(?:/[A-Za-z0-9_-][A-Za-z0-9_.@-]{0,95}){1,12}", path))):
+                      raise ValueError("invalid hierarchy or membership path")
+                  seen_ids.add(hierarchy)
+                  if hierarchy == "0":
+                      if controllers:
+                          raise ValueError("unified hierarchy has controllers")
+                      unified_path = path
+                  else:
+                      for name in controllers.split(","):
+                          if (not re.fullmatch(r"[a-z][a-z0-9_]*|name=[A-Za-z0-9_.-]+", name)
+                                  or name in seen_controllers):
+                              raise ValueError("invalid or repeated v1 controller")
+                          seen_controllers.add(name)
+              return unified_path
+
+          def own_cgroup():
+              try:
+                  membership = read_proc("/proc/self/cgroup", 4096)
+              except FileNotFoundError:
+                  return receipt(UNKNOWN, reason="proc_metadata_missing")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="proc_read_failed", errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="proc_invalid_or_oversize")
+              try:
+                  path = unified_membership(membership)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="unsupported_membership")
+              if path is None:
+                  return receipt(ABSENT, reason="no_unified_membership")
+              try:
+                  mountinfo = read_proc("/proc/self/mountinfo", 262144)
+              except FileNotFoundError:
+                  return receipt(UNKNOWN, reason="proc_metadata_missing")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="proc_read_failed", errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN, reason="proc_invalid_or_oversize")
+              mounts = [line.split() for line in mountinfo.splitlines()]
+              mounts = [row for row in mounts if len(row) >= 10 and row[4] == CGROUP.as_posix()]
+              if not mounts:
+                  return receipt(UNKNOWN, reason="canonical_mount_missing")
+              if len(mounts) != 1 or "-" not in mounts[0]:
+                  return receipt(UNKNOWN, reason="ambiguous_mount")
+              row = mounts[0]
+              split = row.index("-")
+              if row[3] != "/" or split < 6 or row[split + 1:split + 2] != ["cgroup2"]:
+                  return receipt(UNKNOWN, reason="unsupported_mount_topology")
+              group = CGROUP / path.lstrip("/")
+              try:
+                  if group.resolve(strict=True) != group:
+                      return receipt(UNKNOWN, reason="cgroup_path_alias")
+              except OSError as exc:
+                  return receipt(BLOCKED, reason="cgroup_path_unavailable", errno=exc.errno)
+              except (RuntimeError, ValueError):
+                  return receipt(UNKNOWN, reason="cgroup_path_unresolved")
+              return receipt(
+                  AVAILABLE, depth=len(path.strip("/").split("/")) if path != "/" else 0,
+                  filesystem="cgroup2", mount_read_only="ro" in row[5].split(","),
+                  own_directory=file_metadata(group),
+                  access_hints={key: file_metadata(group / key) for key in
+                                ("cgroup.procs", "cgroup.kill", "cgroup.subtree_control")},
+                  fields={key: metadata(group / key, pattern) for key, pattern in CGROUP_FIELDS.items()},
+                  delegation=receipt(UNKNOWN, reason="effective_delegation_not_tested"),
+              )
+
+          def collect_inventory():
+              ids = {"uid": os.getuid(), "gid": os.getgid(),
+                     "euid": os.geteuid(), "egid": os.getegid()}
+              if not ids["uid"] or ids["uid"] != ids["euid"] or ids["gid"] != ids["egid"]:
+                  raise ValueError("expected ordinary runner identity")
+              return {
+                  "identity": ids, "process": process_status(),
+                  "sudo_package": sudo_package(),
+                  "policy_metadata": {name: file_metadata(path) for name, path in METADATA_PATHS.items()},
+                  "trusted_entry": receipt(UNKNOWN, reason="no_reviewed_entry_identified"),
+                  "cgroup_v2": own_cgroup(),
+              }
+
+          def encode_json(value):
+              return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+          def write_atomic(path, content):
+              temporary = path.with_suffix(path.suffix + ".tmp")
+              with temporary.open("xb") as stream:
+                  stream.write(content)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, path)
+
+          def member(name, content):
+              return {"path": name, "bytes": len(content),
+                      "sha256": hashlib.sha256(content).hexdigest()}
+
+          def seal(root, identity, inventory):
+              fixture = b"P0-B\x00\n\r\n" + "雪".encode("utf-8") + b"\x80\xff"
+              if len(fixture) != EXPECTED_LENGTH or fixture.hex() != EXPECTED_HEX:
+                  raise ValueError("synthetic fixture mismatch")
+              payloads = {"fixture.bin": fixture, "inventory.json": encode_json(inventory)}
+              members = [member(name, data) for name, data in sorted(payloads.items())]
+              manifest = {"schema": 1, "identity": identity, "members": members,
+                          "fixture_expected_hex": EXPECTED_HEX, "fixture_expected_bytes": EXPECTED_LENGTH}
+              for name, data in payloads.items():
+                  if len(data) > 32768:
+                      raise ValueError("payload limit exceeded")
+                  write_atomic(root / name, data)
+              payloads["manifest.json"] = encode_json(manifest)
+              write_atomic(root / "manifest.json", payloads["manifest.json"])
+              if {path.name for path in root.iterdir()} != set(payloads):
+                  raise ValueError("unexpected evidence member")
+              for name, expected in payloads.items():
+                  path = root / name
+                  if path.is_symlink() or path.stat().st_mode & 0o077 or path.stat().st_size != len(expected) or path.read_bytes() != expected:
+                      raise ValueError("evidence read-back mismatch")
+              return member("manifest.json", payloads["manifest.json"]), member("fixture.bin", fixture)
+
+          def env_value(name, pattern):
+              value = os.environ[name]
+              if not re.fullmatch(pattern, value):
+                  raise ValueError("invalid runner metadata")
+              return value
+
+          def main():
+              # Actions expression comparison ignores case. Compare the input
+              # as data before reading runner metadata or preparing evidence.
+              if os.environ.get("P0_CONFIRMATION") != "WFRAC-PROD-P2-B2-P0":
+                  raise SystemExit("P0 confirmation must match exactly")
+              phase = "identity"
+              started = utc_now()
+              try:
+                  release = platform.freedesktop_os_release()
+                  identity = {
+                      "run_id": env_value("GITHUB_RUN_ID", r"[1-9][0-9]{0,19}"),
+                      "attempt": env_value("GITHUB_RUN_ATTEMPT", r"1"),
+                      "event": env_value("GITHUB_EVENT_NAME", r"workflow_dispatch"),
+                      "ref": env_value("GITHUB_REF", r"refs/heads/main"),
+                      "sha": env_value("GITHUB_SHA", r"[0-9a-f]{40}"),
+                      "workflow": env_value("GITHUB_WORKFLOW", r"Gate A D2 P0 passive inventory"),
+                      "workflow_ref": env_value(
+                          "GITHUB_WORKFLOW_REF",
+                          r"masini1491/esp32-wfrac-local-bridge/\.github/workflows/gatea-d2-ci-b2-p0-inventory\.yml@refs/heads/main",
+                      ),
+                      "workflow_sha": env_value("GITHUB_WORKFLOW_SHA", r"[0-9a-f]{40}"),
+                      "image_os": env_value("ImageOS", r"[A-Za-z0-9_.-]{1,64}"),
+                      "image_version": env_value("ImageVersion", r"[A-Za-z0-9_.-]{1,64}"),
+                      "runner_arch": env_value("RUNNER_ARCH", r"X64"),
+                      "arch": platform.machine(),
+                      "os": platform.system(),
+                      "distribution": release["ID"],
+                      "distribution_version": release["VERSION_ID"],
+                      "kernel": platform.release(),
+                      "started_utc": started,
+                  }
+                  if (identity["os"] != "Linux" or identity["arch"] != "x86_64"
+                          or identity["distribution"] != "ubuntu" or identity["distribution_version"] != "24.04"
+                          or identity["sha"] != identity["workflow_sha"]
+                          or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}", identity["kernel"])):
+                      raise ValueError("unexpected runner identity")
+                  phase = "inventory"
+                  inventory = collect_inventory()
+                  identity["finished_utc"] = utc_now()
+                  inventory["runner"] = identity
+                  inventory["schema"] = 1
+                  phase = "seal"
+                  root = Path(tempfile.mkdtemp(prefix="p2-b2-p0-", dir=os.environ["RUNNER_TEMP"]))
+                  manifest, fixture = seal(root, identity, inventory)
+                  phase = "handoff"
+                  if any(c in str(root) for c in "\r\n*?[]"):
+                      raise ValueError("unsafe output path")
+                  print(f"manifest_sha256={manifest['sha256']} fixture_bytes={fixture['bytes']} "
+                        f"fixture_sha256={fixture['sha256']}", flush=True)
+                  with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                      output.write(f"root={root}\n")
+              except Exception as exc:
+                  print(f"preflight_failure phase={phase} error={type(exc).__name__} "
+                        f"started_utc={started} failed_utc={utc_now()}", flush=True)
+                  raise SystemExit(1) from None
+
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Upload sealed evidence
+        if: ${{ success() && steps.evidence.outputs.root != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gatea-d2-b2-p0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.evidence.outputs.root }}/fixture.bin
+            ${{ steps.evidence.outputs.root }}/inventory.json
+            ${{ steps.evidence.outputs.root }}/manifest.json
+          retention-days: 30
+          if-no-files-found: error
