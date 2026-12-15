@@ -289,6 +289,24 @@ class PortableBuildLinkWorkflowTests(unittest.TestCase):
 
 
 class EventTests(unittest.TestCase):
+    def test_rootless_probe_pr_preserves_sdk_routing(self):
+        path = ".github/workflows/gatea-d2-ci-rootless-probe.yml"
+        paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
+        event, _, _, get = self.fixtures(paths)
+        off = dict(dns=False, callback=False, compile=False)
+        self.assertEqual(scope.plan("pull_request", event, REPO, get), off)
+        self.assertEqual(scope.classify([".github/workflows/gatea-d2-ci-preflight.yml"]), off)
+        self.assertTrue(all(scope.classify([path + ".bak"]).values()))
+        for key, changed in (("dns", "tests/espidf_dns_probe/a"),
+                             ("callback", "tests/espidf_linux_probe/a"),
+                             ("compile", "firmware/a")):
+            with self.subTest(key=key):
+                self.assertEqual(scope.classify([*paths, changed]),
+                                 {name: key == name for name in off})
+        event, _, _, get = self.fixtures(paths, ["ci/full-matrix"])
+        self.assertTrue(all(scope.plan("pull_request", event, REPO, get).values()))
+        self.assertTrue(all(scope.plan("workflow_dispatch", {"inputs": {"profile": "full"}}, REPO).values()))
+
     def test_dispatch_only_preflight_pr_does_not_select_sdk(self):
         path = ".github/workflows/gatea-d2-ci-preflight.yml"
         paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
