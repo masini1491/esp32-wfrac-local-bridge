@@ -1,0 +1,249 @@
+name: Gate A D2 CI preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Enter WFRAC-PROD-P2-A to authorize this passive inventory
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  inventory:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && inputs.confirmation == 'WFRAC-PROD-P2-A' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Collect passive inventory and seal synthetic evidence
+        id: evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -I -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          import platform
+          import re
+          import shutil
+          import subprocess
+          import tempfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          AVAILABLE = "OBSERVED_AVAILABLE"
+          ABSENT = "OBSERVED_ABSENT"
+          BLOCKED = "BLOCKED"
+          UNKNOWN = "UNKNOWN"
+          EXPECTED_HEX = "50322d41000a0d0ae99baa80ff"
+          EXPECTED_LENGTH = 13
+          STATUS_KEYS = {
+              "Uid", "Gid", "CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb",
+              "NoNewPrivs", "Seccomp", "Seccomp_filters",
+          }
+
+          def utc_now():
+              return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+          def receipt(status, **fields):
+              return {"status": status, **fields}
+
+          def read_proc(path, limit=256):
+              with Path(path).open("rb") as stream:
+                  raw = stream.read(limit + 1)
+              if len(raw) > limit:
+                  raise ValueError("metadata limit exceeded")
+              return raw.decode("ascii")
+
+          def metadata(path, pattern):
+              try:
+                  value = read_proc(path).strip()
+              except FileNotFoundError:
+                  return receipt(ABSENT)
+              except OSError as exc:
+                  return receipt(BLOCKED, errno=exc.errno)
+              except ValueError:
+                  return receipt(UNKNOWN)
+              if not re.fullmatch(pattern, value):
+                  return receipt(UNKNOWN)
+              return receipt(AVAILABLE, value=value)
+
+          def process_status():
+              result = {key: receipt(UNKNOWN) for key in STATUS_KEYS}
+              try:
+                  lines = read_proc("/proc/self/status", 16384).splitlines()
+              except OSError as exc:
+                  return {key: receipt(BLOCKED, errno=exc.errno) for key in STATUS_KEYS}
+              except ValueError:
+                  return result
+              for line in lines:
+                  key, _, raw = line.partition(":")
+                  value = raw.strip()
+                  if key in result and re.fullmatch(r"[0-9a-fA-F \t]{1,80}", value):
+                      result[key] = receipt(AVAILABLE, value=value)
+              return result
+
+          def tool(name):
+              executable = shutil.which(name, path="/usr/bin:/bin:/usr/sbin:/sbin")
+              if executable is None:
+                  return receipt(ABSENT)
+              try:
+                  run = subprocess.run(
+                      [executable, "--version"], stdin=subprocess.DEVNULL,
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3,
+                      env={"LANG": "C", "LC_ALL": "C", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+                      check=False,
+                  )
+              except subprocess.TimeoutExpired:
+                  return receipt(BLOCKED, reason="version_timeout")
+              except OSError as exc:
+                  return receipt(BLOCKED, errno=exc.errno)
+              if run.returncode != 0:
+                  return receipt(BLOCKED, exit=run.returncode)
+              first = run.stdout.split(b"\n", 1)[0].strip()
+              if not re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9 ._+(),:/~=-]{0,159}", first):
+                  return receipt(AVAILABLE, exit=0, version_status=UNKNOWN)
+              return receipt(AVAILABLE, exit=0, version=first.decode("ascii"))
+
+          def collect_inventory():
+              sys_paths = {
+                  "/proc/sys/user/max_user_namespaces": r"[0-9]+",
+                  "/proc/sys/kernel/unprivileged_userns_clone": r"[01]",
+                  "/proc/sys/kernel/apparmor_restrict_unprivileged_userns": r"[01]",
+                  "/sys/module/apparmor/parameters/enabled": r"[YN]",
+                  "/proc/self/attr/apparmor/current": r"unconfined|[A-Za-z0-9_.-]{1,64} \((?:enforce|complain|kill)\)",
+                  "/proc/sys/kernel/seccomp/actions_avail": r"[a-z_ ]{1,200}",
+                  "/proc/sys/kernel/seccomp/actions_logged": r"[a-z_ ]{1,200}",
+              }
+              namespaces = {}
+              for name in ("user", "mnt", "pid", "net"):
+                  try:
+                      value = os.readlink("/proc/self/ns/" + name)
+                  except FileNotFoundError:
+                      namespaces[name] = receipt(ABSENT)
+                  except OSError as exc:
+                      namespaces[name] = receipt(BLOCKED, errno=exc.errno)
+                  else:
+                      namespaces[name] = (receipt(AVAILABLE, value=value)
+                                          if re.fullmatch(name + r":\[[0-9]+\]", value)
+                                          else receipt(UNKNOWN))
+              names = ("bwrap", "unshare", "setpriv", "capsh", "getcap", "strace", "timeout",
+                       "cc", "python3", "readelf", "file", "sha256sum", "tar", "zip", "unzip")
+              return {
+                  "proc_sys": {path: metadata(path, spec) for path, spec in sys_paths.items()},
+                  "process": process_status(),
+                  "identity": {"uid": os.getuid(), "gid": os.getgid(),
+                               "euid": os.geteuid(), "egid": os.getegid()},
+                  "namespaces": namespaces,
+                  "tools": {name: tool(name) for name in names},
+              }
+
+          def encode_json(value):
+              return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+          def write_atomic(path, content):
+              temporary = path.with_suffix(path.suffix + ".tmp")
+              with temporary.open("xb") as stream:
+                  stream.write(content)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, path)
+
+          def member(name, content):
+              return {"path": name, "bytes": len(content),
+                      "sha256": hashlib.sha256(content).hexdigest()}
+
+          def seal(root, identity, inventory):
+              fixture = b"P2-A\x00\n\r\n" + "雪".encode("utf-8") + b"\x80\xff"
+              if len(fixture) != EXPECTED_LENGTH or fixture.hex() != EXPECTED_HEX:
+                  raise ValueError("synthetic fixture mismatch")
+              payloads = {"fixture.bin": fixture, "inventory.json": encode_json(inventory)}
+              members = [member(name, data) for name, data in sorted(payloads.items())]
+              manifest = {"schema": 1, "identity": identity, "members": members,
+                          "fixture_expected_hex": EXPECTED_HEX, "fixture_expected_bytes": EXPECTED_LENGTH}
+              for name, data in payloads.items():
+                  if len(data) > 32768:
+                      raise ValueError("payload limit exceeded")
+                  write_atomic(root / name, data)
+              payloads["manifest.json"] = encode_json(manifest)
+              write_atomic(root / "manifest.json", payloads["manifest.json"])
+              if {path.name for path in root.iterdir()} != set(payloads):
+                  raise ValueError("unexpected evidence member")
+              for name, expected in payloads.items():
+                  path = root / name
+                  if path.is_symlink() or path.stat().st_size != len(expected) or path.read_bytes() != expected:
+                      raise ValueError("evidence read-back mismatch")
+              return member("manifest.json", payloads["manifest.json"]), member("fixture.bin", fixture)
+
+          def env_value(name, pattern):
+              value = os.environ[name]
+              if not re.fullmatch(pattern, value):
+                  raise ValueError("invalid runner metadata")
+              return value
+
+          def main():
+              phase = "identity"
+              started = utc_now()
+              try:
+                  release = platform.freedesktop_os_release()
+                  identity = {
+                      "run_id": env_value("GITHUB_RUN_ID", r"[1-9][0-9]{0,19}"),
+                      "attempt": env_value("GITHUB_RUN_ATTEMPT", r"1"),
+                      "ref": env_value("GITHUB_REF", r"refs/heads/main"),
+                      "sha": env_value("GITHUB_SHA", r"[0-9a-f]{40}"),
+                      "workflow": env_value("GITHUB_WORKFLOW", r"Gate A D2 CI preflight"),
+                      "workflow_ref": env_value(
+                          "GITHUB_WORKFLOW_REF",
+                          r"masini1491/esp32-wfrac-local-bridge/\.github/workflows/gatea-d2-ci-preflight\.yml@refs/heads/main",
+                      ),
+                      "workflow_sha": env_value("GITHUB_WORKFLOW_SHA", r"[0-9a-f]{40}"),
+                      "image_os": env_value("ImageOS", r"[A-Za-z0-9_.-]{1,64}"),
+                      "image_version": env_value("ImageVersion", r"[A-Za-z0-9_.-]{1,64}"),
+                      "runner_arch": env_value("RUNNER_ARCH", r"X64"),
+                      "arch": platform.machine(),
+                      "os": platform.system(),
+                      "distribution": release["ID"],
+                      "distribution_version": release["VERSION_ID"],
+                      "kernel": platform.release(),
+                      "started_utc": started,
+                  }
+                  if (identity["os"] != "Linux" or identity["arch"] != "x86_64"
+                          or identity["distribution"] != "ubuntu" or identity["distribution_version"] != "24.04"
+                          or identity["sha"] != identity["workflow_sha"]
+                          or not re.fullmatch(r"[A-Za-z0-9_.+-]{1,128}", identity["kernel"])):
+                      raise ValueError("unexpected runner identity")
+                  phase = "inventory"
+                  inventory = collect_inventory()
+                  identity["finished_utc"] = utc_now()
+                  inventory["identity"] = identity
+                  phase = "seal"
+                  root = Path(tempfile.mkdtemp(prefix="p2a-", dir=os.environ["RUNNER_TEMP"]))
+                  manifest, fixture = seal(root, identity, inventory)
+                  phase = "handoff"
+                  if any(c in str(root) for c in "\r\n*?[]"):
+                      raise ValueError("unsafe output path")
+                  print(f"manifest_sha256={manifest['sha256']} fixture_bytes={fixture['bytes']} "
+                        f"fixture_sha256={fixture['sha256']}", flush=True)
+                  with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                      output.write(f"root={root}\n")
+              except Exception as exc:
+                  print(f"preflight_failure phase={phase} error={type(exc).__name__} "
+                        f"started_utc={started} failed_utc={utc_now()}", flush=True)
+                  raise SystemExit(1) from None
+
+          if __name__ == "__main__":
+              main()
+          PY
+      - name: Upload sealed evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gatea-d2-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.evidence.outputs.root }}/fixture.bin
+            ${{ steps.evidence.outputs.root }}/inventory.json
+            ${{ steps.evidence.outputs.root }}/manifest.json
+          retention-days: 30
+          if-no-files-found: error

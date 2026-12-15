@@ -289,6 +289,20 @@ class PortableBuildLinkWorkflowTests(unittest.TestCase):
 
 
 class EventTests(unittest.TestCase):
+    def test_dispatch_only_preflight_pr_does_not_select_sdk(self):
+        path = ".github/workflows/gatea-d2-ci-preflight.yml"
+        paths = [path, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]
+        event, _, calls, get = self.fixtures(paths)
+        self.assertEqual(scope.plan("pull_request", event, REPO, get),
+                         dict(dns=False, callback=False, compile=False))
+        self.assertEqual(calls.count(ROOT), 2)
+        self.assertTrue(all(scope.classify([path + ".bak"]).values()))
+        for key, mixed_path in (("compile", "firmware/a"), ("callback", "tests/espidf_linux_probe/a"),
+                                ("dns", "tests/espidf_dns_probe/a")):
+            with self.subTest(key=key):
+                self.assertEqual(scope.classify([path, mixed_path]),
+                                 {name: name == key for name in scope.SUITES})
+
     def fixtures(self, paths, labels=()):
         pr = dict(number=12, head={"sha": HEAD}, base={"sha": BASE}, changed_files=len(paths),
                   labels=[{"name": name} for name in labels])
@@ -336,7 +350,7 @@ class EventTests(unittest.TestCase):
                 scope.plan("pull_request", event, REPO, get)
 
     def test_reviewer_full_label_and_unauthorized_or_missing_issuer(self):
-        event, _, _, get = self.fixtures(["README.md"], ["ci/full-matrix"])
+        event, _, _, get = self.fixtures([".github/workflows/gatea-d2-ci-preflight.yml"], ["ci/full-matrix"])
         self.assertTrue(all(scope.plan("pull_request", event, REPO, get).values()))
         for bad in ("read", None):
             def denied(route):
