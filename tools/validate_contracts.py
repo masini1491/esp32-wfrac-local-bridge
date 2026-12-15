@@ -431,6 +431,28 @@ def validate(contract: dict[str, Any]) -> None:
     require(api["result_semantics"] == "command_specific", "api_envelope.result_semantics: must be command-specific")
     require(api["request_fields"]["contents"]["required"] is False, "api_envelope.contents: must be optional")
     binding = api.get("profiled_device_binding")
+    control = api.get("profiled_control_verification")
+    require(isinstance(control, dict), "profiled control: required object")
+    control_expected = {
+        "scope": "explicit_portable_opt_in",
+        "scheme": "confirmed_session_sticky",
+        "write_attempts": 1,
+        "http_status": 200,
+        "application_result": 0,
+        "identity": "same_binding_generation_state_cache_endpoint",
+        "profile_invalidation": "before_dispatch_and_on_failed_readback",
+        "readback": "canonical_id_both_crc_bounded",
+        "unknown_readback": "observe_without_write_eligibility",
+        "automatic_dispatch": False,
+        "registration": False,
+        "legacy_changed": False,
+        "runtime_integration": False,
+        "hardware_validation": "HARDWARE_TEST_PENDING",
+    }
+    require(control.keys() == control_expected.keys(), "profiled control: exact keys required")
+    for key, value in control_expected.items():
+        require(type(control[key]) is type(value) and control[key] == value,
+                f"profiled control.{key}: mismatch")
     require(isinstance(binding, dict), "profiled device binding: required object")
     binding_expected = {
         "scope": "portable_build_only", "endpoint": "exact_host_and_port",

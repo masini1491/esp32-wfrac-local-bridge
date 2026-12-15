@@ -3,12 +3,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #include "wfrac_api/api_request.hpp"
 #include "wfrac_api/api_response.hpp"
 #include "wfrac_transport/transport.hpp"
 
 namespace wfrac_client {
+
+namespace binding_detail {
+constexpr uint64_t next_generation(uint64_t current) {
+  return current == std::numeric_limits<uint64_t>::max() ? current : current + 1U;
+}
+}  // namespace binding_detail
 
 enum class BindingError { none, invalid_binding, endpoint_mismatch, transport, http, envelope, result,
                           identity, parser, capacity, request };
@@ -42,6 +49,14 @@ class ProfiledDeviceBinding {
   }
   bool bootstrapped() const { return bootstrap_; }
   wfrac_api::AccountProfile profile() const { return profile_; }
+  uint64_t identity_generation() const { return generation_; }
+  void invalidate_profile() { profile_ = wfrac_api::AccountProfile::unknown; }
+  BindingError admit_write(BindingEndpoint endpoint) const {
+    if (!same_endpoint(endpoint)) return BindingError::endpoint_mismatch;
+    if (!bootstrap_ || profile_ == wfrac_api::AccountProfile::unknown ||
+        (profile_ == wfrac_api::AccountProfile::v2 && !has_mac_)) return BindingError::invalid_binding;
+    return BindingError::none;
+  }
 
   BindingError adopt_bootstrap(BindingEndpoint endpoint, wfrac_transport::TransportError transport,
                                int http, wfrac_protocol::ByteView body, std::size_t capacity) {
@@ -56,6 +71,13 @@ class ProfiledDeviceBinding {
   }
   BindingError adopt_status(BindingEndpoint endpoint, wfrac_transport::TransportError transport,
                             int http, wfrac_protocol::ByteView body, std::size_t capacity, BindingScratch scratch) {
+    return adopt_status(endpoint, transport, http, body, capacity, scratch, nullptr);
+  }
+  // Output views borrow scratch.raw until the caller reuses that storage.
+  BindingError adopt_status(BindingEndpoint endpoint, wfrac_transport::TransportError transport,
+                            int http, wfrac_protocol::ByteView body, std::size_t capacity, BindingScratch scratch,
+                            wfrac_api::GetAirconStatContents* output) {
+    if (output) *output = {};
     profile_ = wfrac_api::AccountProfile::unknown;
     if (!initialized_ || !bootstrap_) return BindingError::invalid_binding;
     wfrac_api::ApiResponseEnvelopeView response{};
@@ -72,6 +94,7 @@ class ProfiledDeviceBinding {
       clear_identity(); return BindingError::identity;
     }
     profile_ = parsed.decision.profile;
+    if (output) *output = parsed.state;
     return BindingError::none;
   }
   BindingError build_device_info(BindingEndpoint endpoint, wfrac_api::ITimeProvider* time,
@@ -91,21 +114,22 @@ class ProfiledDeviceBinding {
   BindingError build_set(BindingEndpoint endpoint, wfrac_protocol::ByteView raw, wfrac_api::ITimeProvider* time,
                          wfrac_protocol::MutableByteView output, wfrac_api::ApiRequestView* request) const {
     if (request) *request = {};
-    if (!same_endpoint(endpoint)) return BindingError::endpoint_mismatch;
-    if (!bootstrap_ || profile_ == wfrac_api::AccountProfile::unknown ||
-        (profile_ == wfrac_api::AccountProfile::v2 && !has_mac_)) return BindingError::invalid_binding;
+    const auto admission = admit_write(endpoint);
+    if (admission != BindingError::none) return admission;
     return request_result(wfrac_api::build_profiled_set_aircon_stat_request(
         context(), reinterpret_cast<const char*>(aircon_.data), raw, time, output, request));
   }
 
  private:
   void clear_identity() {
+    generation_ = binding_detail::next_generation(generation_);
     if (aircon_.data && aircon_.size) aircon_.data[0] = 0;
     if (mac_.data && mac_.size) mac_.data[0] = 0;
     aircon_size_ = 0U; bootstrap_ = false; has_mac_ = false; profile_ = wfrac_api::AccountProfile::unknown;
   }
   bool same_endpoint(BindingEndpoint endpoint) const {
-    return initialized_ && endpoint.host && endpoint.port == endpoint_.port &&
+    return initialized_ && generation_ != std::numeric_limits<uint64_t>::max() &&
+           endpoint.host && endpoint.port == endpoint_.port &&
            std::strcmp(endpoint.host, endpoint_.host) == 0;
   }
   BindingError envelope(BindingEndpoint endpoint, wfrac_transport::TransportError transport, int http,
@@ -134,6 +158,7 @@ class ProfiledDeviceBinding {
   const char* client_ = nullptr;
   wfrac_protocol::MutableByteView aircon_{}, mac_{};
   std::size_t aircon_size_ = 0U;
+  uint64_t generation_ = 0U;
   bool initialized_ = false, bootstrap_ = false, has_mac_ = false;
   wfrac_api::AccountProfile profile_ = wfrac_api::AccountProfile::unknown;
 };

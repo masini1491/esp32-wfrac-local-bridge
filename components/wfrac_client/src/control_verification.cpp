@@ -221,4 +221,124 @@ ControlVerificationOutcome perform_post_write_readback(
   return report->outcome;
 }
 
+namespace {
+using Outcome = ControlVerificationOutcome;
+using PendingOutcome = wfrac_device_model::PendingCommandOutcome;
+
+bool confirmed(wfrac_transport::SchemeKnowledge knowledge) {
+  using Knowledge = wfrac_transport::SchemeKnowledge;
+  return knowledge == Knowledge::http_confirmed || knowledge == Knowledge::https_confirmed;
+}
+
+bool valid_profiled_call(wfrac_api::ITimeProvider* time, const ClientEndpoint& endpoint,
+                         ProfiledVerificationBuffers buffers) {
+  return time && is_nonempty(endpoint.host) && endpoint.port && endpoint.timeout_ms &&
+         is_valid_buffer(buffers.request) && is_valid_buffer(buffers.response);
+}
+}  // namespace
+
+ControlVerificationOutcome begin_profiled_set_aircon_stat_verification(
+    const wfrac_device_model::CommandIntent& intent, wfrac_protocol::ByteView raw,
+    ProfiledDeviceBinding& binding, wfrac_api::ITimeProvider* time, const ClientEndpoint& endpoint,
+    wfrac_transport::SchemeCache& cache, wfrac_transport::ITransport& transport,
+    PostWriteVerificationPolicy policy, ProfiledVerificationBuffers buffers,
+    wfrac_device_model::DeviceState& state, ProfiledVerificationSession& session,
+    ProfiledVerificationReport& report) {
+  report = {};
+  if (!valid_profiled_call(time, endpoint, buffers) || !policy.max_readback_attempts || !raw.data || !raw.size)
+    return report.outcome;
+  const BindingEndpoint target{endpoint.host, endpoint.port};
+  report.error = binding.admit_write(target);
+  if (report.error != BindingError::none || !confirmed(cache.knowledge)) return report.outcome;
+  if (session.binding ||
+      wfrac_device_model::begin_pending_command(intent, &state) != wfrac_device_model::DeviceStateError::none)
+    return report.outcome = Outcome::state_error;
+  const auto terminal = [&](Outcome outcome, PendingOutcome pending) {
+    finish(pending, &state);
+    return report.outcome = outcome;
+  };
+  if (wfrac_device_model::stage_desired_intent(intent, &state) != wfrac_device_model::DeviceStateError::none)
+    return terminal(Outcome::state_error, PendingOutcome::failed);
+  wfrac_api::ApiRequestView request{};
+  report.error = binding.build_set(target, raw, time, buffers.request, &request);
+  if (report.error != BindingError::none)
+    return terminal(Outcome::write_request_failure, PendingOutcome::failed);
+  const auto scheme = cache.knowledge;
+  const auto generation = binding.identity_generation();
+  binding.invalidate_profile();
+  wfrac_transport::TransportResponse response{};
+  report.transport_error = execute_api_request(request, endpoint, &cache, &transport, buffers.response, &response);
+  if (report.transport_error != wfrac_transport::TransportError::none)
+    return terminal(Outcome::write_transport_failure,
+                    report.transport_error == wfrac_transport::TransportError::timeout ? PendingOutcome::timed_out
+                                                                                     : PendingOutcome::failed);
+  wfrac_api::ApiResponseEnvelopeView envelope{};
+  if (response.http_status != 200) report.error = BindingError::http;
+  else if (response.body_size > buffers.response.size) report.error = BindingError::capacity;
+  else if (wfrac_api::parse_api_response_envelope({buffers.response.data, response.body_size},
+                                                 "setAirconStat", &envelope) != wfrac_api::ApiResponseError::none)
+    report.error = BindingError::envelope;
+  if (report.error != BindingError::none) return terminal(Outcome::write_response_failure, PendingOutcome::failed);
+  if (envelope.result != 0) {
+    report.error = BindingError::result;
+    return terminal(Outcome::write_rejected, PendingOutcome::rejected);
+  }
+  if (wfrac_device_model::mark_pending_command_accepted(&state) != wfrac_device_model::DeviceStateError::none ||
+      wfrac_device_model::begin_pending_verification(&state) != wfrac_device_model::DeviceStateError::none)
+    return terminal(Outcome::state_error, PendingOutcome::failed);
+  session = {&binding, &state, &cache, target, generation, scheme, 0U, policy.max_readback_attempts};
+  return report.outcome = Outcome::accepted;
+}
+
+ControlVerificationOutcome perform_profiled_post_write_readback(
+    ProfiledDeviceBinding& binding, wfrac_api::ITimeProvider* time, const ClientEndpoint& endpoint,
+    wfrac_transport::SchemeCache& cache, wfrac_transport::ITransport& transport,
+    ProfiledVerificationBuffers buffers, wfrac_device_model::DeviceState& state,
+    ProfiledVerificationSession& session, ProfiledVerificationReport& report) {
+  report = {};
+  if (session.binding != &binding || session.state != &state || session.cache != &cache ||
+      !endpoint.host || endpoint.port != session.endpoint.port ||
+      std::strcmp(endpoint.host, session.endpoint.host) != 0) return report.outcome;
+  const auto terminal = [&](Outcome outcome, PendingOutcome pending) {
+    finish(pending, &state);
+    session.binding = nullptr;
+    return report.outcome = outcome;
+  };
+  if (binding.identity_generation() != session.generation || cache.knowledge != session.scheme ||
+      !confirmed(cache.knowledge)) return terminal(Outcome::state_error, PendingOutcome::failed);
+  if (!valid_profiled_call(time, endpoint, buffers) || !state.pending.intent.has_value() ||
+      state.pending.phase != wfrac_device_model::PendingCommandPhase::verifying ||
+      session.attempts >= session.limit) return terminal(Outcome::state_error, PendingOutcome::failed);
+  const BindingEndpoint target{endpoint.host, endpoint.port};
+  wfrac_api::ApiRequestView request{};
+  report.error = binding.build_status(target, time, buffers.request, &request);
+  if (report.error != BindingError::none)
+    return terminal(Outcome::readback_request_failure, PendingOutcome::failed);
+  ++session.attempts;
+  wfrac_transport::TransportResponse response{};
+  report.transport_error = execute_api_request(request, endpoint, &cache, &transport, buffers.response, &response);
+  wfrac_api::GetAirconStatContents parsed{};
+  report.error = binding.adopt_status(target, report.transport_error, response.http_status,
+      {buffers.response.data, response.body_size}, buffers.response.size, buffers.scratch, &parsed);
+  if (report.transport_error != wfrac_transport::TransportError::none)
+    return terminal(Outcome::readback_transport_failure,
+                    report.transport_error == wfrac_transport::TransportError::timeout ? PendingOutcome::timed_out
+                                                                                     : PendingOutcome::failed);
+  if (report.error != BindingError::none)
+    return terminal(report.error == BindingError::identity ? Outcome::readback_identity_mismatch
+                                                          : Outcome::readback_response_failure, PendingOutcome::failed);
+  const auto observation = wfrac_device_model::reconcile_aircon_frame_observation(parsed.frame, &state);
+  if (observation.error != wfrac_device_model::ObservationMappingError::none) {
+    binding.invalidate_profile();
+    return terminal(Outcome::readback_observation_failure, PendingOutcome::failed);
+  }
+  report.validated_raw_size = parsed.raw_aircon_stat_size;
+  if (observation.reconciliation.pending == wfrac_device_model::PendingReconciliation::observed_converged) {
+    session.binding = nullptr;
+    return report.outcome = Outcome::confirmed;
+  }
+  if (session.attempts == session.limit) return terminal(Outcome::not_confirmed, PendingOutcome::not_confirmed);
+  return report.outcome = Outcome::verifying;
+}
+
 }  // namespace wfrac_client

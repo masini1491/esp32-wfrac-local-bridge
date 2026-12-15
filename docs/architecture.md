@@ -127,3 +127,11 @@ Pinned `esp-matter` reference 支援 Room Air Conditioner device type `0x0072`�
 Fan speed、fan-only、dry、horizontal/vertical direction、3D Auto、outdoor temperature、energy、vacant-property mode、error code 的 Matter mapping 均為 `UNKNOWN / Phase 0.3 pending`。目前不決定 custom cluster、separate endpoint、Fan/Temperature Sensor device 或 vendor-specific cluster。
 
 `wfrac_matter_adapter` 是 SDK-free、software-only 的 project mapping boundary，dependency 僅 `Matter adapter → wfrac_device_model`，不成為 portable core 的反向 dependency。它以 available authoritative observed state 投影 On/Off、Off/Cool/Heat 與對應 setpoint，controller room input 作 explicit nullable temperature proxy；write 只形成單一 `CommandIntent`，交回既有 runtime admission／lifecycle，不自行 dispatch。Unknown／unsupported 不變成 fabricated attribute defaults，desired／pending 不作 optimistic observed truth。詳細 [mapping contract](references/topics/matter-rac-mapping.md)；完整 endpoint conformance、Matter SDK／commissioning／hardware 仍未開始。
+## Opt-in profiled control verification
+
+Caller schedules begin and readback explicitly and owns the binding, pending
+state, confirmed scheme cache and distinct buffers for the session. Reset or
+identity replacement invalidates the session generation. Readback maps the
+validated caller-owned frame directly to the existing observation lifecycle.
+Convergence describes observed state. Runtime and registration integration
+remain separate work.

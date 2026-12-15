@@ -100,6 +100,22 @@
     "content_type_cannot_be_used_as_the_only_json_parse_gate": true,
     "http_error_body_may_contain_useful_json": true,
     "result_semantics": "command_specific",
+    "profiled_control_verification": {
+      "scope": "explicit_portable_opt_in",
+      "scheme": "confirmed_session_sticky",
+      "write_attempts": 1,
+      "http_status": 200,
+      "application_result": 0,
+      "identity": "same_binding_generation_state_cache_endpoint",
+      "profile_invalidation": "before_dispatch_and_on_failed_readback",
+      "readback": "canonical_id_both_crc_bounded",
+      "unknown_readback": "observe_without_write_eligibility",
+      "automatic_dispatch": false,
+      "registration": false,
+      "legacy_changed": false,
+      "runtime_integration": false,
+      "hardware_validation": "HARDWARE_TEST_PENDING"
+    },
     "profiled_device_binding": {
       "scope": "portable_build_only",
       "endpoint": "exact_host_and_port",

@@ -15,6 +15,12 @@ namespace {
 struct Step {
   wfrac_transport::TransportError error = wfrac_transport::TransportError::none;
   const char* body = nullptr;
+  int http = 200;
+  bool oversized = false;
+  const char* expected_request = nullptr;
+  wfrac_transport::TransportScheme expected_scheme{};
+  const char* expected_host = nullptr;
+  uint16_t expected_port = 0;
 };
 
 class ScriptedTransport final : public wfrac_transport::ITransport {
@@ -35,12 +41,20 @@ class ScriptedTransport final : public wfrac_transport::ITransport {
       assert(std::strcmp(request.path, "/beaver/command/getAirconStat") == 0);
     }
     const Step& step = steps_[calls_++];
+    if (step.expected_host) {
+      assert(std::strcmp(request.endpoint.host, step.expected_host) == 0);
+      assert(request.endpoint.port == step.expected_port);
+    }
+    if (step.expected_request) {
+      assert(std::string(reinterpret_cast<const char*>(request.body.data), request.body.size) == step.expected_request);
+      assert(request.endpoint.scheme == step.expected_scheme);
+    }
     if (step.error != wfrac_transport::TransportError::none) return step.error;
     const std::size_t body_size = std::strlen(step.body);
     assert(body_size <= output.size);
     std::memcpy(output.data, step.body, body_size);
-    response->http_status = 200;
-    response->body_size = body_size;
+    response->http_status = step.http;
+    response->body_size = step.oversized ? output.size + 1U : body_size;
     return wfrac_transport::TransportError::none;
   }
 
@@ -56,10 +70,11 @@ class FakeTimeProvider final : public wfrac_api::ITimeProvider {
  public:
   wfrac_api::TimeSample now() override {
     ++calls;
-    return {1700000000, wfrac_api::TimeQuality::trusted};
+    return {1700000000, quality};
   }
 
   std::size_t calls = 0U;
+  wfrac_api::TimeQuality quality = wfrac_api::TimeQuality::trusted;
 };
 
 std::array<uint8_t, 42> make_frame(bool power_on) {
@@ -138,11 +153,15 @@ void assert_session_preserved(const wfrac_client::PostWriteVerificationSession& 
 // These snapshots contain the original power-on pending command.
 void assert_state_preserved(const wfrac_device_model::DeviceState& actual,
                             const wfrac_device_model::DeviceState& expected) {
-  assert(actual.pending.phase == expected.pending.phase && actual.pending.intent.has_value() &&
-         expected.pending.intent.has_value() &&
-         actual.pending.intent->index() == expected.pending.intent->index() &&
-         std::get<wfrac_device_model::SetPowerIntent>(*actual.pending.intent).value ==
-             std::get<wfrac_device_model::SetPowerIntent>(*expected.pending.intent).value);
+  assert(actual.pending.phase == expected.pending.phase &&
+         actual.pending.intent.has_value() == expected.pending.intent.has_value());
+  if (actual.pending.intent) {
+    assert(actual.pending.intent->index() == expected.pending.intent->index());
+    std::visit([&](const auto& value) {
+      using T = std::decay_t<decltype(value)>;
+      assert(value.value == std::get<T>(*expected.pending.intent).value);
+    }, *actual.pending.intent);
+  }
   assert(actual.desired.power == expected.desired.power && actual.desired.mode == expected.desired.mode &&
          actual.desired.fan == expected.desired.fan &&
          actual.desired.target_temperature_centi_celsius == expected.desired.target_temperature_centi_celsius);
@@ -157,9 +176,515 @@ void assert_state_preserved(const wfrac_device_model::DeviceState& actual,
          actual.availability == expected.availability);
 }
 
+void assert_profiled_session_preserved(const wfrac_client::ProfiledVerificationSession& actual,
+                                       const wfrac_client::ProfiledVerificationSession& expected) {
+  assert(actual.binding == expected.binding && actual.state == expected.state && actual.cache == expected.cache &&
+         actual.endpoint.port == expected.endpoint.port && actual.generation == expected.generation &&
+         actual.scheme == expected.scheme && actual.attempts == expected.attempts && actual.limit == expected.limit);
+  assert((actual.endpoint.host == nullptr) == (expected.endpoint.host == nullptr));
+  if (actual.endpoint.host) assert(std::strcmp(actual.endpoint.host, expected.endpoint.host) == 0);
+}
+
 }  // namespace
 
 int main() {
+  {
+    using namespace wfrac_client;
+    using namespace wfrac_transport;
+    using Outcome = ControlVerificationOutcome;
+    constexpr auto exhausted = std::numeric_limits<uint64_t>::max();
+    static_assert(binding_detail::next_generation(exhausted - 1U) == exhausted);
+    static_assert(binding_detail::next_generation(exhausted) == exhausted);
+    const auto raw = make_frame(true);
+    const std::string bootstrap = R"({"command":"getDeviceInfo","result":0,"contents":{"airconId":"ac","macAddress":"mac"}})";
+    auto status = get_response(raw, "ac");
+    status.insert(status.size() - 2U, R"(,"firmType":"WF-RAC","mcu":{"firmVer":"142"})");
+    auto view = [](const std::string& s) {
+      return wfrac_protocol::ByteView{reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+    };
+    std::array<uint8_t, 512> request{}, response{};
+    std::array<uint8_t, 64> encoded{};
+    std::array<uint8_t, 42> decoded{};
+    std::array<uint8_t, 16> id{}, mac{}, status_id{}, firm{}, wireless{}, mcu{};
+    ProfiledVerificationBuffers buffers{{request.data(), request.size()}, {response.data(), response.size()},
+        {{status_id.data(), status_id.size()}, {encoded.data(), encoded.size()}, {decoded.data(), decoded.size()},
+         {firm.data(), firm.size()}, {wireless.data(), wireless.size()}, {mcu.data(), mcu.size()}}};
+    const ClientEndpoint endpoint{"synthetic.invalid", 51443, 1000};
+    const BindingEndpoint target{endpoint.host, endpoint.port};
+    for (auto scheme : {SchemeKnowledge::http_confirmed, SchemeKnowledge::https_confirmed}) {
+      ProfiledDeviceBinding binding;
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      const auto generation = binding.identity_generation();
+      auto selected_status = status;
+      if (scheme == SchemeKnowledge::http_confirmed) selected_status.replace(selected_status.find("142"), 3U, "131");
+      assert(binding.adopt_status(target, TransportError::none, 200, view(selected_status), selected_status.size(), buffers.scratch) == BindingError::none);
+      const bool v2 = scheme == SchemeKnowledge::https_confirmed;
+      const auto expected_profile = v2 ? wfrac_api::AccountProfile::v2 : wfrac_api::AccountProfile::v1;
+      assert(binding.identity_generation() == generation && binding.profile() == expected_profile);
+      wfrac_device_model::DeviceState state{}, unrelated{};
+      const char* read_golden = R"({"apiVer":"1.0","command":"getAirconStat","deviceId":"device","operatorId":"client","timestamp":1700000000,"contents":{"airconId":"ac"}})";
+      const char* set_golden = v2
+          ? R"({"apiVer":"2.0","command":"setAirconStat","deviceId":"device","operatorId":"mac","timestamp":1700000000,"opemode":0,"contents":{"airconId":"ac","airconStat":"AAAAAAAAAAAAAAAAAAAAAAAAAGGzAAAJAi+aAAAAAAAAAAAAAAAAABwq"}})"
+          : R"({"apiVer":"1.0","command":"setAirconStat","deviceId":"device","operatorId":"client","timestamp":1700000000,"contents":{"airconId":"ac","airconStat":"AAAAAAAAAAAAAAAAAAAAAAAAAGGzAAAJAi+aAAAAAAAAAAAAAAAAABwq"}})";
+      SchemeCache cache{scheme}, wrong_cache{scheme};
+      const auto expected_scheme = select_scheme(cache);
+      ScriptedTransport transport({{{}, R"({"command":"setAirconStat","result":0})", 200, false, set_golden, expected_scheme},
+                                   {{}, selected_status.c_str(), 200, false, read_golden, expected_scheme}}, &state);
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(wfrac_device_model::SetPowerIntent{wfrac_device_model::PowerState::on},
+          {raw.data(), raw.size()}, binding, &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      assert(binding.profile() == wfrac_api::AccountProfile::unknown && binding.identity_generation() == generation);
+      ProfiledDeviceBinding other_binding;
+      const ClientEndpoint other_endpoint{"other.invalid", endpoint.port, endpoint.timeout_ms};
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, wrong_cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, unrelated, session, report) == Outcome::invalid_argument);
+      assert(perform_profiled_post_write_readback(other_binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(perform_profiled_post_write_readback(binding, &time, other_endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(session.attempts == 0U && session.generation == generation);
+      assert(state.pending.phase == wfrac_device_model::PendingCommandPhase::verifying);
+      assert(!state.observed.has_value && !unrelated.observed.has_value && !unrelated.pending.intent);
+      assert(transport.calls() == 1U && time.calls == 1U && session.binding == &binding);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport, buffers, state, session, report) ==
+             Outcome::confirmed);
+      assert(transport.calls() == 2U && session.binding == nullptr && report.validated_raw_size == raw.size());
+      assert(binding.profile() == expected_profile);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport, buffers, state, session, report) ==
+             Outcome::invalid_argument);
+      assert(transport.calls() == 2U);
+    }
+    ProfiledDeviceBinding binding;
+    assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+    assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+    const auto restore = [&] {
+      assert(binding.adopt_status(target, TransportError::none, 200, view(status), status.size(), buffers.scratch) == BindingError::none);
+    };
+    const wfrac_device_model::SetPowerIntent intent{wfrac_device_model::PowerState::on};
+    constexpr char accepted[] = R"({"command":"setAirconStat","result":0})";
+    {
+      restore();
+      wfrac_device_model::DeviceState state{};
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      ScriptedTransport transport({{{}, accepted}, {{}, status.c_str()}}, &state);
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      restore();
+      const auto saved_session = session;
+      const auto saved_state = state;
+      request.fill(0xA5);
+      const auto saved_request = request;
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::state_error);
+      assert(session.binding == saved_session.binding && session.state == saved_session.state &&
+             session.cache == saved_session.cache && session.endpoint.host == saved_session.endpoint.host &&
+             session.endpoint.port == saved_session.endpoint.port && session.generation == saved_session.generation &&
+             session.scheme == saved_session.scheme && session.attempts == saved_session.attempts &&
+             session.limit == saved_session.limit);
+      assert_state_preserved(state, saved_state);
+      assert(request == saved_request && time.calls == 1U && transport.calls() == 1U);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::confirmed);
+    }
+    {
+      const std::string no_mac = R"({"command":"getDeviceInfo","result":0,"contents":{"airconId":"ac"}})";
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(no_mac), no_mac.size()) == BindingError::none);
+      auto v1 = status;
+      v1.replace(v1.find("142"), 3U, "131");
+      assert(binding.adopt_status(target, TransportError::none, 200, view(v1), v1.size(), buffers.scratch) == BindingError::none);
+      wfrac_device_model::DeviceState state{};
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      ScriptedTransport transport({{{}, accepted}, {{}, status.c_str()}}, &state);
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::confirmed);
+      assert(binding.bootstrapped() && binding.profile() == wfrac_api::AccountProfile::v2);
+      const auto saved_state = state;
+      const auto saved_session = session;
+      const auto epoch = binding.identity_generation();
+      assert(state.observed.has_value && state.observed.value.power == wfrac_device_model::PowerState::on);
+      assert(binding.admit_write(target) == BindingError::invalid_binding);
+      request.fill(0xA5);
+      const auto saved_request = request;
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::invalid_argument);
+      assert(request == saved_request && time.calls == 2U && transport.calls() == 2U && !session.binding);
+      assert(report.error == BindingError::invalid_binding && report.validated_raw_size == 0U &&
+             binding.identity_generation() == epoch && binding.bootstrapped() &&
+             binding.profile() == wfrac_api::AccountProfile::v2);
+      assert_state_preserved(state, saved_state);
+      assert_profiled_session_preserved(session, saved_session);
+    }
+    {
+      std::array<uint8_t, 512> req2{}, resp2{};
+      std::array<uint8_t, 64> enc2{};
+      std::array<uint8_t, 42> raw2{};
+      std::array<uint8_t, 16> id2{}, mac2{}, sid2{}, firm2{}, wireless2{}, mcu2{};
+      ProfiledVerificationBuffers other{{req2.data(), req2.size()}, {resp2.data(), resp2.size()},
+          {{sid2.data(), sid2.size()}, {enc2.data(), enc2.size()}, {raw2.data(), raw2.size()},
+           {firm2.data(), firm2.size()}, {wireless2.data(), wireless2.size()}, {mcu2.data(), mcu2.size()}}};
+      ProfiledDeviceBinding second;
+      const ClientEndpoint endpoint2{"other.invalid", 51444, 1000};
+      const BindingEndpoint target2{endpoint2.host, endpoint2.port};
+      const std::string bootstrap2 = R"({"command":"getDeviceInfo","result":0,"contents":{"airconId":"other","macAddress":"mac2"}})";
+      auto status2 = get_response(raw, "other");
+      status2.insert(status2.size() - 2U, R"(,"firmType":"WF-RAC","mcu":{"firmVer":"142"})");
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      restore();
+      assert(second.initialize(target2, "device2", "client2", {id2.data(), id2.size()}, {mac2.data(), mac2.size()}));
+      assert(second.adopt_bootstrap(target2, TransportError::none, 200, view(bootstrap2), bootstrap2.size()) == BindingError::none);
+      assert(second.adopt_status(target2, TransportError::none, 200, view(status2), status2.size(), other.scratch) == BindingError::none);
+      const char* set2 = R"({"apiVer":"2.0","command":"setAirconStat","deviceId":"device2","operatorId":"mac2","timestamp":1700000000,"opemode":0,"contents":{"airconId":"other","airconStat":"AAAAAAAAAAAAAAAAAAAAAAAAAGGzAAAJAi+aAAAAAAAAAAAAAAAAABwq"}})";
+      const char* read2 = R"({"apiVer":"1.0","command":"getAirconStat","deviceId":"device2","operatorId":"client2","timestamp":1700000000,"contents":{"airconId":"other"}})";
+      wfrac_device_model::DeviceState first_state{}, second_state{};
+      SchemeCache first_cache{SchemeKnowledge::http_confirmed}, second_cache{SchemeKnowledge::https_confirmed};
+      const char* set1 = R"({"apiVer":"2.0","command":"setAirconStat","deviceId":"device","operatorId":"mac","timestamp":1700000000,"opemode":0,"contents":{"airconId":"ac","airconStat":"AAAAAAAAAAAAAAAAAAAAAAAAAGGzAAAJAi+aAAAAAAAAAAAAAAAAABwq"}})";
+      ScriptedTransport first_transport({{{}, accepted, 200, false, set1, select_scheme(first_cache),
+                                          "synthetic.invalid", 51443}}, &first_state);
+      ScriptedTransport second_transport({{{}, accepted, 200, false, set2, select_scheme(second_cache),
+                                           "other.invalid", 51444},
+                                          {{}, status2.c_str(), 200, false, read2, select_scheme(second_cache),
+                                           "other.invalid", 51444}}, &second_state);
+      FakeTimeProvider first_time, second_time;
+      ProfiledVerificationSession first_session{}, second_session{};
+      ProfiledVerificationReport first_report{}, second_report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &first_time, endpoint, first_cache, first_transport, {1}, buffers, first_state, first_session, first_report) == Outcome::accepted);
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, second,
+          &second_time, endpoint2, second_cache, second_transport, {1}, other, second_state, second_session, second_report) == Outcome::accepted);
+      const auto saved_state = second_state;
+      const auto saved_session = second_session;
+      const auto saved_epoch = second.identity_generation();
+      binding.reset();
+      assert(perform_profiled_post_write_readback(binding, &first_time, endpoint, first_cache, first_transport,
+          buffers, first_state, first_session, first_report) == Outcome::state_error);
+      assert_state_preserved(second_state, saved_state);
+      assert_profiled_session_preserved(second_session, saved_session);
+      assert(second_session.binding == saved_session.binding && second_session.state == saved_session.state &&
+             second_session.cache == saved_session.cache && second_session.generation == saved_session.generation &&
+             second_session.scheme == saved_session.scheme && second_session.attempts == saved_session.attempts &&
+             second_session.limit == saved_session.limit && second.identity_generation() == saved_epoch &&
+             second.profile() == wfrac_api::AccountProfile::unknown);
+      assert(second.admit_write(target2) == BindingError::invalid_binding);
+      assert(second_cache.knowledge == SchemeKnowledge::https_confirmed && second_time.calls == 1U &&
+             second_transport.calls() == 1U);
+      assert(perform_profiled_post_write_readback(second, &second_time, endpoint2, second_cache, second_transport,
+          other, second_state, second_session, second_report) == Outcome::confirmed);
+      assert(second.profile() == wfrac_api::AccountProfile::v2 && second_transport.calls() == 2U &&
+             second.admit_write(target2) == BindingError::none &&
+             first_transport.calls() == 1U && second_time.calls == 2U);
+    }
+    for (int refusal = 0; refusal < 7; ++refusal) {
+      const std::string no_mac = R"({"command":"getDeviceInfo","result":0,"contents":{"airconId":"ac"}})";
+      const auto& info = refusal == 5 ? no_mac : bootstrap;
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      if (refusal != 4)
+        assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(info), info.size()) == BindingError::none);
+      if (refusal != 4 && refusal != 6) restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      if (refusal == 0) cache.knowledge = SchemeKnowledge::unknown;
+      if (refusal == 1) cache.knowledge = static_cast<SchemeKnowledge>(99);
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      auto trial_endpoint = endpoint;
+      if (refusal == 2) ++trial_endpoint.port;
+      if (refusal == 3) trial_endpoint.host = "other.invalid";
+      request.fill(0xA5);
+      const auto before = request;
+      const auto before_state = state;
+      const auto before_session = session;
+      const auto epoch = binding.identity_generation();
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, trial_endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::invalid_argument);
+      assert(time.calls == 0U && transport.calls() == 0U && request == before && !session.binding);
+      assert_state_preserved(state, before_state);
+      assert_profiled_session_preserved(session, before_session);
+      assert(binding.identity_generation() == epoch && report.validated_raw_size == 0U &&
+             report.transport_error == TransportError::none);
+      assert(report.error == (refusal == 2 || refusal == 3 ? BindingError::endpoint_mismatch :
+                              refusal >= 4 ? BindingError::invalid_binding : BindingError::none));
+      assert(!state.pending.intent && !state.observed.has_value && !state.desired.power);
+      assert(binding.profile() == (refusal == 4 || refusal == 6 ? wfrac_api::AccountProfile::unknown
+                                                                 : wfrac_api::AccountProfile::v2));
+    }
+    const auto unknown_status = get_response(raw, "ac");
+    const auto missing_id = get_response(raw);
+    const auto wrong_id = get_response(raw, "acx");
+    const auto prefix_id = get_response(raw, "a");
+    auto invalid64 = status;
+    invalid64[invalid64.find("AAAAAAAA")] = '!';
+    auto duplicate = status;
+    duplicate.insert(duplicate.size() - 2U, R"(,"mcu":{})");
+    auto malformed = status;
+    malformed.replace(malformed.find("\"WF-RAC\""), 8U, "null");
+    auto nonzero = status;
+    nonzero.replace(nonzero.find("result\":0"), 9U, "result\":1");
+    auto bad_raw = raw;
+    bad_raw[19] ^= 1U;
+    const auto bad_command_crc = get_response(bad_raw, "ac");
+    bad_raw = raw;
+    bad_raw[40] ^= 1U;
+    const auto bad_receive_crc = get_response(bad_raw, "ac");
+    for (const auto step : {Step{{}, unknown_status.c_str()}, Step{{}, missing_id.c_str()},
+                             Step{{}, wrong_id.c_str()}, Step{{}, prefix_id.c_str()}, Step{{}, bad_command_crc.c_str()},
+                             Step{{}, bad_receive_crc.c_str()}, Step{{}, "{", 503},
+                             Step{{}, status.c_str(), 200, true}, Step{TransportError::timeout},
+                             Step{{}, ""}, Step{{}, "{"}, Step{{}, nonzero.c_str()}, Step{{}, duplicate.c_str()},
+                             Step{{}, malformed.c_str()}, Step{{}, invalid64.c_str()},
+                             Step{{}, R"({"command":"getAirconStat","result":0})"},
+                             Step{{}, R"({"command":"other","result":0,"contents":{}})"}}) {
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({{{}, accepted}, step}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      const auto outcome = perform_profiled_post_write_readback(binding, &time, endpoint, cache,
+          transport, buffers, state, session, report);
+      const bool converges = step.body == unknown_status.c_str();
+      const bool identity = step.body == missing_id.c_str() || step.body == wrong_id.c_str() ||
+                            step.body == prefix_id.c_str();
+      const auto expected_outcome = converges ? Outcome::confirmed :
+          step.error != TransportError::none ? Outcome::readback_transport_failure :
+          identity ? Outcome::readback_identity_mismatch : Outcome::readback_response_failure;
+      const auto expected_error = converges ? BindingError::none :
+          step.error != TransportError::none ? BindingError::transport :
+          identity ? BindingError::identity :
+          step.http != 200 ? BindingError::http :
+          step.oversized ? BindingError::capacity :
+          step.body == nonzero.c_str() ? BindingError::result :
+          step.body == bad_command_crc.c_str() || step.body == bad_receive_crc.c_str() ||
+          step.body == duplicate.c_str() || step.body == malformed.c_str() || step.body == invalid64.c_str()
+              ? BindingError::parser : BindingError::envelope;
+      assert(outcome == expected_outcome && report.error == expected_error && report.transport_error == step.error);
+      assert(state.observed.has_value == converges && report.validated_raw_size == (converges ? raw.size() : 0U));
+      assert(transport.calls() == 2U && time.calls == 2U && !session.binding && !state.pending.intent);
+      assert(session.attempts == 1U && report.outcome == outcome &&
+             state.availability == wfrac_device_model::AvailabilityState::unknown);
+      assert(binding.profile() == wfrac_api::AccountProfile::unknown);
+      assert(binding.bootstrapped() == (step.body != wrong_id.c_str() && step.body != prefix_id.c_str()));
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(report.validated_raw_size == 0U && transport.calls() == 2U && time.calls == 2U);
+    }
+    assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+    for (int failure = 0; failure < 6; ++failure) {
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      auto work = buffers;
+      auto outgoing = raw;
+      if (failure == 0) work.response.data = nullptr;
+      if (failure == 1) work.request.size = 1U;
+      if (failure == 2) outgoing[19] ^= 1U;
+      if (failure == 3) time.quality = {};
+      if (failure == 4) assert(wfrac_device_model::begin_pending_command(intent, &state) ==
+                               wfrac_device_model::DeviceStateError::none);
+      request.fill(0xA5);
+      const auto before = request;
+      auto trial_intent = intent;
+      if (failure == 5) trial_intent.value = static_cast<wfrac_device_model::PowerState>(99);
+      const auto epoch = binding.identity_generation();
+      const auto before_state = state;
+      const auto before_session = session;
+      const auto result = begin_profiled_set_aircon_stat_verification(trial_intent, {outgoing.data(), outgoing.size()},
+          binding, &time, endpoint, cache, transport, {1}, work, state, session, report);
+      assert(result == (failure == 0 ? Outcome::invalid_argument : failure >= 4 ? Outcome::state_error :
+                        Outcome::write_request_failure));
+      assert(report.error == (failure >= 1 && failure <= 3 ? BindingError::request : BindingError::none));
+      assert(report.transport_error == TransportError::none && report.validated_raw_size == 0U &&
+             binding.identity_generation() == epoch && binding.bootstrapped());
+      assert_profiled_session_preserved(session, before_session);
+      if (failure == 0 || failure >= 4) assert_state_preserved(state, before_state);
+      assert(transport.calls() == 0U && !session.binding && !state.observed.has_value);
+      assert(binding.profile() == wfrac_api::AccountProfile::v2);
+      if (failure == 0 || failure >= 4) assert(time.calls == 0U && request == before && !state.desired.power);
+      assert(state.pending.intent.has_value() == (failure == 4));
+    }
+    auto capacity_status = status;
+    capacity_status.insert(capacity_status.size() - 2U, R"(,"wireless":{"firmVer":"123"})");
+    for (std::size_t slot = 0; slot <= 6U; ++slot) {
+      restore();
+      auto work = buffers;
+      work.scratch = {{status_id.data(), 3U}, {encoded.data(), 57U}, {decoded.data(), 42U},
+                      {firm.data(), 7U}, {wireless.data(), 4U}, {mcu.data(), 4U}};
+      const std::array<wfrac_protocol::MutableByteView*, 6> spans{
+          &work.scratch.status_id, &work.scratch.base64, &work.scratch.raw,
+          &work.scratch.firm, &work.scratch.wireless, &work.scratch.mcu};
+      if (slot < spans.size()) --spans[slot]->size;
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({{{}, accepted}, {{}, capacity_status.c_str()}}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()},
+          binding, &time, endpoint, cache, transport, {1}, work, state, session, report) == Outcome::accepted);
+      const bool exact = slot == spans.size();
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          work, state, session, report) == (exact ? Outcome::confirmed : Outcome::readback_response_failure));
+      assert(report.error == (exact ? BindingError::none : BindingError::capacity));
+      assert(state.observed.has_value == exact && report.validated_raw_size == (exact ? raw.size() : 0U));
+      assert(transport.calls() == 2U && !session.binding && !state.pending.intent);
+      assert(session.attempts == 1U && time.calls == 2U &&
+             state.availability == wfrac_device_model::AvailabilityState::unknown);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          work, state, session, report) == Outcome::invalid_argument);
+      assert(report.validated_raw_size == 0U && transport.calls() == 2U && time.calls == 2U);
+    }
+    const auto mismatch = get_response(make_frame(false), "ac");
+    for (bool converges : {false, true}) {
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({{{}, accepted}, {{}, mismatch.c_str()}, {{}, status.c_str()}}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()},
+          binding, &time, endpoint, cache, transport, {converges ? 2U : 1U}, buffers, state, session, report) == Outcome::accepted);
+      const wfrac_device_model::SetPowerIntent superseding{wfrac_device_model::PowerState::off};
+      assert(wfrac_device_model::stage_desired_intent(superseding, &state) ==
+             wfrac_device_model::DeviceStateError::none);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == (converges ? Outcome::verifying : Outcome::not_confirmed));
+      assert(state.observed.value.power == wfrac_device_model::PowerState::off && transport.calls() == 2U);
+      if (converges) {
+        assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+            buffers, state, session, report) == Outcome::confirmed);
+        assert(state.observed.value.power == wfrac_device_model::PowerState::on && transport.calls() == 3U);
+      }
+      assert(state.desired.power == wfrac_device_model::PowerState::off);
+      assert(!session.binding && !state.pending.intent);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(transport.calls() == (converges ? 3U : 2U) && report.validated_raw_size == 0U);
+    }
+    for (const auto step : {Step{TransportError::scheme_mismatch}, Step{TransportError::timeout},
+                             Step{TransportError::tls_failure}, Step{TransportError::tls_identity_failure}, Step{{}, accepted, 503},
+                             Step{{}, accepted, 200, true}, Step{{}, ""}, Step{{}, "{"},
+                             Step{{}, R"({"command":"setAirconStat"})"},
+                             Step{{}, R"({"command":"other","result":0})"},
+                             Step{{}, R"({"command":"setAirconStat","result":1})"}}) {
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({step}, &state);
+      SchemeCache cache{SchemeKnowledge::https_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      const auto outcome = begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()},
+          binding, &time, endpoint, cache, transport, {1}, buffers, state, session, report);
+      const auto expected = step.error != TransportError::none ? Outcome::write_transport_failure :
+          step.body[0] == '{' && std::strstr(step.body, "\"result\":1") ? Outcome::write_rejected :
+          Outcome::write_response_failure;
+      const auto expected_error = step.error != TransportError::none ? BindingError::none :
+          step.http != 200 ? BindingError::http : step.oversized ? BindingError::capacity :
+          expected == Outcome::write_rejected ? BindingError::result : BindingError::envelope;
+      assert(outcome == expected && report.error == expected_error && report.transport_error == step.error &&
+             report.validated_raw_size == 0U && transport.calls() == 1U && time.calls == 1U);
+      assert(!state.pending.intent && !state.observed.has_value && !session.binding);
+      assert(binding.profile() == wfrac_api::AccountProfile::unknown && binding.bootstrapped());
+      assert(state.availability == wfrac_device_model::AvailabilityState::unknown &&
+             binding.admit_write(target) == BindingError::invalid_binding && session.attempts == 0U);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(report.validated_raw_size == 0U && transport.calls() == 1U && time.calls == 1U);
+    }
+    for (int change = 0; change < 7; ++change) {
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({{{}, accepted}}, &state);
+      SchemeCache cache{change == 6 ? SchemeKnowledge::https_confirmed : SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      const auto before = binding.identity_generation();
+      if (change == 0) {
+        assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      } else if (change == 1) {
+        assert(binding.adopt_bootstrap(target, TransportError::timeout, 0, {}, 0) == BindingError::transport);
+      } else if (change == 2) {
+        assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      } else if (change == 3) {
+        binding.reset();
+      } else {
+        cache.knowledge = change == 4 ? SchemeKnowledge::unknown :
+            change == 5 ? SchemeKnowledge::https_confirmed : SchemeKnowledge::http_confirmed;
+      }
+      assert((binding.identity_generation() == before) == (change >= 4));
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::state_error);
+      assert(transport.calls() == 1U && time.calls == 1U && !session.binding && !state.pending.intent);
+      assert(report.validated_raw_size == 0U && !state.observed.has_value);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(report.validated_raw_size == 0U && transport.calls() == 1U && time.calls == 1U);
+    }
+    {
+      assert(binding.initialize(target, "device", "client", {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.adopt_bootstrap(target, TransportError::none, 200, view(bootstrap), bootstrap.size()) == BindingError::none);
+      restore();
+      wfrac_device_model::DeviceState state{};
+      ScriptedTransport transport({{{}, accepted}}, &state);
+      SchemeCache cache{SchemeKnowledge::http_confirmed};
+      FakeTimeProvider time;
+      ProfiledVerificationSession session{};
+      ProfiledVerificationReport report{};
+      assert(begin_profiled_set_aircon_stat_verification(intent, {raw.data(), raw.size()}, binding,
+          &time, endpoint, cache, transport, {1}, buffers, state, session, report) == Outcome::accepted);
+      const auto saved = session;
+      const auto saved_state = state;
+      const auto old_epoch = binding.identity_generation();
+      const ClientEndpoint changed{"changed.invalid", 51444, 1000};
+      assert(binding.initialize({changed.host, changed.port}, "device", "client",
+          {id.data(), id.size()}, {mac.data(), mac.size()}));
+      assert(binding.identity_generation() != old_epoch);
+      assert(perform_profiled_post_write_readback(binding, &time, changed, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(session.binding == saved.binding && session.generation == saved.generation &&
+             session.attempts == saved.attempts && session.state == saved.state && session.cache == saved.cache);
+      assert_state_preserved(state, saved_state);
+      assert_profiled_session_preserved(session, saved);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::state_error);
+      assert(!session.binding && !state.pending.intent && !state.observed.has_value &&
+             time.calls == 1U && transport.calls() == 1U);
+      assert(report.validated_raw_size == 0U);
+      assert(perform_profiled_post_write_readback(binding, &time, endpoint, cache, transport,
+          buffers, state, session, report) == Outcome::invalid_argument);
+      assert(time.calls == 1U && transport.calls() == 1U && report.validated_raw_size == 0U);
+    }
+  }
   {
     using namespace wfrac_client;
     std::array<uint8_t, 32> id{}, mac{}, status_id{}, firm{}, wireless{}, mcu{};
