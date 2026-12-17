@@ -7,12 +7,14 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "deadline_budget.hpp"
+#include "terminal_result.hpp"
 #include "http_parser.h"
 #include "wfrac_transport/scheme_policy.hpp"
 
@@ -224,22 +226,24 @@ struct Attempt {
   Budget budget;
   Framing framing;
   Owner owner;
+  wfrac_test::TerminalResult result;
   Response& output;
   Error error = Error::none;
   unsigned connect_attempts = 0, writes = 0, effective_io = 0;
   std::vector<std::int64_t> remaining_at_io;
   Scheme scheme = Scheme::https;
-  bool decided = false;
   explicit Attempt(Response& out, std::uint32_t timeout = 10, std::size_t cap = 32)
       : budget(clock, timeout), framing(cap), output(out) { output = {}; }
   bool checkpoint() {
-    if (decided) return false;
+    if (result.decided()) return false;
     if (budget.remaining() == 0) { decide(budget.error); return false; }
     return true;
   }
   void decide(Error e) {
-    if (decided) return;
-    decided = true; error = e; output = {}; owner.terminal();
+    // A final status from the parser witnesses establishment in this fake model.
+    if (!result.decide(e, {framing.status, framing.body.size()}, framing.status > 0)) return;
+    error = result.error();
+    owner.terminal();
   }
   bool phase(std::int64_t duration, const std::string& progress) {
     if (!checkpoint()) return false;
@@ -269,18 +273,28 @@ struct Attempt {
     else if (!protocol_ok) decide(Error::tls_failure);
   }
   void finish(bool eof, std::int64_t cleanup = 0, bool close_ok = true) {
-    if (!decided && checkpoint()) {
+    if (result.finalized()) return;
+    if (!result.decided() && checkpoint()) {
       Error e = eof ? framing.eof() : framing.error;
       if (e == Error::none && !framing.final_complete) e = Error::io_failure;
       decide(e);
     }
-    if (!owner.stop(clock, cleanup, close_ok)) {
-      if (error == Error::none) error = Error::io_failure;
-      output = {}; return;
+    auto observation = wfrac_test::Cleanup::unknown;
+    if (owner.stop(clock, cleanup, close_ok)) {
+      require(owner.release(), "quiescence precedes release");
+      observation = wfrac_test::Cleanup::acknowledged;
+    } else if (owner.failed_close) {
+      observation = wfrac_test::Cleanup::failed;
     }
-    require(owner.release(), "quiescence precedes release");
-    if (error == Error::none) output = {framing.status, framing.body.size()};
-    else if (error == Error::response_too_large) output = {framing.status, 0};
+    result.finalize(observation);
+    error = result.error();
+    output = result.publication();
+  }
+  std::optional<wfrac_transport::SchemeAttemptDecision> handoff_scheme_evidence(
+      wfrac_transport::SchemeCache& cache) const {
+    const auto evidence = result.scheme_evidence();
+    if (!evidence) return std::nullopt;
+    return wfrac_transport::observe_scheme_attempt(&cache, scheme, *evidence);
   }
 };
 
@@ -460,9 +474,26 @@ void contract_tests() {
     require(a.error == Error::response_too_large && r.http_status == 200 && r.body_size == 0 &&
             before == a.effective_io, "overflow stops with status only");
     wfrac_transport::SchemeCache cache;
-    auto decision = wfrac_transport::observe_scheme_attempt(&cache, Scheme::https, a.error);
-    require(cache.knowledge == wfrac_transport::SchemeKnowledge::https_confirmed &&
-            decision.next_action == wfrac_transport::SchemeNextAction::stop, "existing overflow scheme evidence");
+    const auto evidence = a.result.scheme_evidence();
+    require(evidence == a.error, "published overflow is eligible scheme evidence");
+    const auto decision = a.handoff_scheme_evidence(cache);
+    require(decision && cache.knowledge == wfrac_transport::SchemeKnowledge::https_confirmed &&
+            decision->next_action == wfrac_transport::SchemeNextAction::stop, "existing overflow scheme evidence");
+  });
+  add("L2/overflow with failed cleanup cannot update real SchemeCache", [] {
+    Response r{999, 999}; Attempt a(r, 10, 2);
+    a.receive(cl());
+    require(a.framing.status == 200 && a.error == Error::response_too_large,
+            "established transport and observed overflow");
+    a.finish(false, 0, false);
+    require(a.owner.failed_close && a.owner.socket_closes == 1 && !a.owner.may_start_next(),
+            "failed cleanup keeps owner quarantined");
+    require(a.error == Error::response_too_large && r.http_status == 0 && r.body_size == 0,
+            "retain overflow diagnostic without publishing a response");
+    wfrac_transport::SchemeCache cache{wfrac_transport::SchemeKnowledge::http_confirmed};
+    const auto decision = a.handoff_scheme_evidence(cache);
+    require(!decision && cache.knowledge == wfrac_transport::SchemeKnowledge::http_confirmed,
+            "ineligible evidence must not reach real SchemePolicy");
   });
   add("L2/timeout after possibly sent bytes no resend or downgrade", [] {
     Response r; Attempt a(r, 5); a.phase(1, "connect"); a.phase(4, "write");

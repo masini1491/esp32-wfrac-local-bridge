@@ -168,16 +168,16 @@ void register_tests() {
 }
 } // namespace
 int main() {
-  parser_tests(); contract_tests(); require(tests.size()==36,"D1 inventory drift");
-  d2::register_tests(); require(tests.size()==62,"D2-P0 inventory drift");
+  parser_tests(); contract_tests(); require(tests.size()==37,"D1 inventory drift");
+  d2::register_tests(); require(tests.size()==63,"D2-P0 inventory drift");
   p1::register_tests(); unsigned passed=0;
   std::cout << "Pinned parser version=" << http_parser_version() << "; host fake ownership only\n";
   for (const auto& test:tests) {
     try { test.second(); ++passed; std::cout << "PASS " << test.first << '\n'; }
     catch(const std::exception& e) { std::cerr << "FAIL " << test.first << ": " << e.what() << '\n'; return 1; }
-    if(passed==36) std::cout << "D1: 36/36 cases PASS\n";
-    if(passed==62) std::cout << "D2-P0-T: 26/26 SYNTHETIC_PASS\n";
+    if(passed==37) std::cout << "D1: 37/37 cases PASS\n";
+    if(passed==63) std::cout << "D2-P0-T: 26/26 SYNTHETIC_PASS\n";
   }
-  std::cout << "D2-P1-T: " << passed-62 << '/' << tests.size()-62 << " SYNTHETIC_PASS\n"
+  std::cout << "D2-P1-T: " << passed-63 << '/' << tests.size()-63 << " SYNTHETIC_PASS\n"
             << "NOT_RUN: native TLS/BIO/socket execution, handshake/network/hardware; target compile/link reported separately\n";
 }
