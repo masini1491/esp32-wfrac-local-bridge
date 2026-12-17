@@ -22,6 +22,47 @@ REPO, ROOT = "owner/repo", "repos/owner/repo/pulls/12"
 
 
 class SelectorTests(unittest.TestCase):
+    CI1_ROOT = "tests/espidf_http_client_integration_gatea_d2/"
+    CI1_PATHS = (
+        CI1_ROOT + "README.md",
+        CI1_ROOT + "main/integration.c",
+        CI1_ROOT + "main/receipt_format.h",
+        CI1_ROOT + "test_receipts.py",
+        "tests/host/test_validate_contracts.py",
+    )
+
+    def test_ci0_and_exact_ci1_paths_are_offline(self):
+        off = dict.fromkeys(scope.SUITES, False)
+        self.assertEqual(scope.classify(["tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]), off)
+        self.assertEqual(scope.classify(self.CI1_PATHS), off)
+
+    def test_ci1_neighbors_and_unknown_mixed_paths_select_all(self):
+        on = dict.fromkeys(scope.SUITES, True)
+        neighbors = [path + ".bak" for path in self.CI1_PATHS[:4]]
+        neighbors.extend(self.CI1_ROOT + path for path in (
+            "sdkconfig.defaults", "CMakeLists.txt", "main/CMakeLists.txt", "main/runtime.c",
+        ))
+        for path in neighbors:
+            with self.subTest(path=path):
+                self.assertEqual(scope.classify([path]), on)
+                self.assertEqual(scope.classify([*self.CI1_PATHS, path]), on)
+
+    def test_ci1_does_not_suppress_sdk_routes_or_rename_sources(self):
+        for path, suite in (
+            ("tests/espidf_dns_probe/main/probe.c", "dns"),
+            ("tests/espidf_linux_probe/main/probe.c", "callback"),
+            ("tests/espidf_probe/main/probe.c", "compile"),
+            (self.CI1_ROOT + "main/unknown.c", None),
+        ):
+            with self.subTest(path=path):
+                expected = {key: suite is None or key == suite for key in scope.SUITES}
+                self.assertEqual(scope.classify([*self.CI1_PATHS, path]), expected)
+                for old, new in ((path, self.CI1_PATHS[1]), (self.CI1_PATHS[1], path)):
+                    changed = scope.changed_paths([
+                        dict(status="renamed", filename=new, previous_filename=old),
+                    ])
+                    self.assertEqual(scope.classify(changed), expected)
+
     def test_path_scope_matrix(self):
         cases = {
             "dns-only": (["tests/espidf_dns_probe/main/x.cpp"], (1, 0, 0)),
