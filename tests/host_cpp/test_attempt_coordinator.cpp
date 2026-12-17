@@ -49,6 +49,24 @@ const Test tests[] = {
     check(f.result.publication().http_status == 0 && !f.result.scheme_evidence());
     f.finish(CloseObservation::failed);
     check(f.result.error() == Error::io_failure && f.result.publication().http_status == 0);
+    for (const auto error : {Error::none, Error::response_too_large}) {
+      for (const bool closed : {false, true}) {
+        Fixture early;
+        check(early.attempt.decide(error, {429,3}, true));
+        if (closed) {
+          check(early.attempt.begin_cleanup(0));
+          check(early.attempt.observe_close(CloseObservation::acknowledged));
+        } else {
+          check(!early.attempt.begin_cleanup(1));
+        }
+        early.attempt.finalize(Cleanup::acknowledged);
+        const auto response = early.result.publication();
+        check(early.result.finalized() && !early.attempt.may_start_next() &&
+              early.result.error() == (error == Error::none ? Error::io_failure : error) &&
+              response.http_status == 0 && response.body_size == 0 &&
+              !early.result.scheme_evidence());
+      }
+    }
   }},
   {"A6 inflight blocks release", [] {
     Fixture f; check(f.attempt.decide(Error::none, {200,3}, true));

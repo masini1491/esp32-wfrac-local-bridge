@@ -557,6 +557,35 @@ void contract_tests() {
             owner.socket_closes == 0, "do not free in-flight state");
     owner.in_flight = 0;
     require(owner.stop(c, 0, true) && owner.release(), "later proven quiescence");
+
+    Response response;
+    Attempt attempt(response);
+    attempt.receive(cl());
+    attempt.owner.in_flight = 1;
+    attempt.finish(true);
+    require(attempt.result.finalized() && attempt.error == Error::io_failure &&
+            response.http_status == 0 && response.body_size == 0 &&
+            attempt.owner.state() == Life::stopping && attempt.owner.socket_closes == 0 &&
+            !attempt.owner.release() && !attempt.owner.may_start_next(),
+            "in-flight callback blocks cleanup and finalizes without publication");
+    wfrac_transport::SchemeCache cache{wfrac_transport::SchemeKnowledge::http_confirmed};
+    require(!attempt.handoff_scheme_evidence(cache), "no evidence before drain");
+
+    // A caller-owned sentinel detects even a second write of an empty response.
+    response = {999, 999};
+    attempt.owner.in_flight = 0;
+    attempt.finish(true);
+    const auto publication = attempt.result.publication();
+    require(attempt.owner.may_start_next() && attempt.owner.socket_closes == 1 &&
+            attempt.owner.tls_frees == 1 && attempt.owner.parser_frees == 1,
+            "same attempt retires its owner once after drain");
+    require(attempt.result.finalized() && attempt.error == Error::io_failure &&
+            attempt.result.error() == Error::io_failure && publication.http_status == 0 &&
+            publication.body_size == 0 && response.http_status == 999 && response.body_size == 999,
+            "late cleanup cannot change the result or write a response");
+    require(!attempt.handoff_scheme_evidence(cache) &&
+            cache.knowledge == wfrac_transport::SchemeKnowledge::http_confirmed,
+            "late cleanup cannot emit scheme evidence");
   });
   add("L3/late callbacks never touch caller after terminal/release", [] {
     Owner owner; Clock c; std::array<std::uint8_t, 8> caller{};

@@ -35,7 +35,11 @@ public:
   bool release() { return owner_.release(); }
   void finalize(Cleanup cleanup) {
     // A late cleanup may retire the owner; it cannot revise the finalized result.
-    if (!result_.finalized()) result_.finalize(cleanup);
+    if (result_.finalized()) return;
+    if (cleanup == Cleanup::acknowledged && !owner_.may_start_next()) {
+      cleanup = Cleanup::unknown;
+    }
+    result_.finalize(cleanup);
   }
   bool may_start_next() const { return owner_.may_start_next(); }
 
