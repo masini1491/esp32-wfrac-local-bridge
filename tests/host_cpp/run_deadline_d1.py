@@ -51,6 +51,7 @@ def main():
                      "tests/host_cpp/test_deadline_d2_p1.cpp",
                      "tests/host_cpp/deadline_budget.hpp", "tests/host_cpp/test_deadline_budget.cpp",
                      "tests/host_cpp/terminal_result.hpp", "tests/host_cpp/test_terminal_result.cpp",
+                     "tests/host_cpp/owner_lifecycle.hpp", "tests/host_cpp/test_owner_lifecycle.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
         print(f"INPUT SHA256 {relative} {hashlib.sha256(content).hexdigest()}", flush=True)
@@ -71,6 +72,10 @@ def main():
              str(root / "components/wfrac_transport/src/scheme_policy.cpp"),
              "-o", str(terminal_exe)], root)
         run([str(terminal_exe)], root)
+        owner_exe = build / ("owner-lifecycle.exe" if os.name == "nt" else "owner-lifecycle")
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             str(root / "tests/host_cpp/test_owner_lifecycle.cpp"), "-o", str(owner_exe)], root)
+        run([str(owner_exe)], root)
         for name, identity in PARSER_BLOBS.items():
             if args.sdk:
                 data = (args.sdk / "components" / "http_parser" / name).read_bytes()

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "deadline_budget.hpp"
+#include "owner_lifecycle.hpp"
 #include "terminal_result.hpp"
 #include "http_parser.h"
 #include "wfrac_transport/scheme_policy.hpp"
@@ -174,9 +175,8 @@ struct Framing {
   }
 };
 
-enum class Life { active, terminal_decided, stopping, quiescent, released };
-struct Owner {
-  Life state = Life::active;
+using Life = wfrac_test::Life;
+struct Owner : wfrac_test::OwnerLifecycle {
   unsigned in_flight = 0;
   unsigned socket_closes = 0, tls_frees = 0, parser_frees = 0;
   unsigned accepted_callbacks = 0, rejected_callbacks = 0;
@@ -184,40 +184,47 @@ struct Owner {
   std::array<std::uint8_t, 8>* caller_buffer = nullptr;
   std::vector<std::string> events;
   bool callback() {
-    if (state != Life::active) { ++rejected_callbacks; return false; }
+    if (!callback_allowed()) { ++rejected_callbacks; return false; }
     ++accepted_callbacks;
     if (caller_buffer) (*caller_buffer)[0] = 42;
     return true;
   }
   void terminal() {
-    require(state == Life::active, "terminal transition must be unique");
-    state = Life::terminal_decided; events.push_back("terminal");
+    require(OwnerLifecycle::terminal(), "terminal transition must be unique");
+    events.push_back("terminal");
   }
   bool stop(Clock& clock, std::int64_t latency, bool close_ok) {
-    require(state == Life::terminal_decided || state == Life::stopping,
-            "invalid stop transition");
-    state = Life::stopping;
-    if (in_flight != 0) { events.push_back("quarantined"); return false; }
+    if (!begin_stop(in_flight)) {
+      if (in_flight != 0) events.push_back("quarantined");
+      return false;
+    }
     // Synthetic model latency only. Actual close timing remains UNPROVEN.
-    if (!clock.advance(latency)) { failed_close = true; return false; }
-    if (failed_close) return false;  // No blind second close after an uncertain failure.
+    if (!clock.advance(latency)) {
+      failed_close = true;
+      observe_close(wfrac_test::CloseObservation::unknown);
+      return false;
+    }
     if (!socket_closed) {
       ++socket_closes; events.push_back("socket-stop");
-      if (!close_ok) { failed_close = true; events.push_back("quarantined"); return false; }
+      if (!close_ok) {
+        failed_close = true; events.push_back("quarantined");
+        observe_close(wfrac_test::CloseObservation::failed);
+        return false;
+      }
       socket_closed = true;
     }
-    state = Life::quiescent; events.push_back("quiescent");
-    return true;
+    const bool accepted = observe_close(wfrac_test::CloseObservation::acknowledged);
+    if (accepted) events.push_back("quiescent");
+    return accepted;
   }
   bool release() {
-    if (state != Life::quiescent) return false;
+    if (!OwnerLifecycle::release()) return false;
     ++tls_frees; events.push_back("tls-free");
     ++parser_frees; events.push_back("parser-free");
     caller_buffer = nullptr;
-    state = Life::released; events.push_back("released");
+    events.push_back("released");
     return true;
   }
-  bool may_start_next() const { return state == Life::released; }
 };
 
 // No ITransport implementation: this is a fake attempt with synthetic I/O events.
@@ -461,7 +468,7 @@ void contract_tests() {
     require(r.body_size == 0 && r.http_status == 0, "no early publish");
     a.finish(true);
     require(a.error == Error::none && r.http_status == 429 && r.body_size == 3 &&
-            a.owner.state == Life::released, "complete non-2xx transport success");
+            a.owner.state() == Life::released, "complete non-2xx transport success");
   });
   add("L2/truncated response clears sentinel and partial body", [] {
     Response r{999, 999}; Attempt a(r); a.receive("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc");
@@ -555,12 +562,12 @@ void contract_tests() {
   });
   add("L3/timeout cleanup overrun counterexample, safe return not hard deadline", [] {
     Response r; Attempt a(r, 10); a.phase(10, "write"); a.finish(false, 25);
-    require(a.error == Error::timeout && a.clock.now == 35 && a.owner.state == Life::released &&
+    require(a.error == Error::timeout && a.clock.now == 35 && a.owner.state() == Life::released &&
             r.body_size == 0, "safe cleanup exceeds I/O budget");
   });
   add("L3/complete-before-deadline cleanup later, report separate clocks", [] {
     Response r; Attempt a(r, 10); a.receive(cl(), 2); a.finish(true, 25);
-    require(a.error == Error::none && a.clock.now == 27 && a.owner.state == Life::released &&
+    require(a.error == Error::none && a.clock.now == 27 && a.owner.state() == Life::released &&
             r.body_size == 3, "L1 completion differs from caller return/cleanup time");
   });
 }
