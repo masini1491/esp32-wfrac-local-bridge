@@ -23,6 +23,13 @@ WORKFLOWS = (".github/workflows/esp-idf-compile.yml",
 PREFLIGHT_WORKFLOW = ".github/workflows/gatea-d2-ci-preflight.yml"
 ROOTLESS_PROBE_WORKFLOW = ".github/workflows/gatea-d2-ci-rootless-probe.yml"
 PASSIVE_INVENTORY_WORKFLOW = ".github/workflows/gatea-d2-ci-b2-p0-inventory.yml"
+# Path routing only. CI1 still requires review of the actual receipt-only diff.
+CI1_RECEIPT_PATHS = frozenset({
+    "tests/espidf_http_client_integration_gatea_d2/README.md",
+    "tests/espidf_http_client_integration_gatea_d2/main/integration.c",
+    "tests/espidf_http_client_integration_gatea_d2/main/receipt_format.h",
+    "tests/espidf_http_client_integration_gatea_d2/test_receipts.py",
+})
 LOCAL_CI_FILES = {"tools/local_ci.py", "tools/local-ci.config.json", "tools/local-ci.sh",
                   "tools/bootstrap-local-ci.sh", "tools/bootstrap-local-ci.ps1"}
 HOST_REGRESSIONS = {
@@ -74,7 +81,8 @@ def classify(paths):
             selected["callback"] = True
         elif path.startswith(("components/", "firmware/", "tests/espidf_probe/")):
             selected["compile"] = True
-        elif (path in LOCAL_CI_FILES or path in (*WORKFLOWS, PREFLIGHT_WORKFLOW, ROOTLESS_PROBE_WORKFLOW,
+        elif (path in CI1_RECEIPT_PATHS or path in LOCAL_CI_FILES or
+              path in (*WORKFLOWS, PREFLIGHT_WORKFLOW, ROOTLESS_PROBE_WORKFLOW,
                       PASSIVE_INVENTORY_WORKFLOW,
                       "tools/ci_scope.py", "tools/validate_contracts.py",
                       "TASKS.md", "BACKLOG.md", "AGENTS.md", "README.md", "LICENSE", ".gitignore") or
