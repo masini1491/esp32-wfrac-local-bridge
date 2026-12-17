@@ -1,5 +1,5 @@
 // D2-P0-T TEST-ONLY: scripted controllable I/O and synthetic private ownership.
-// Reuse accepted D1's exact parser/policy fixtures and all 36 baseline cases.
+// Reuse D1's parser/policy fixtures and all 37 cases.
 // NOT an ITransport implementation, SDK socket/TLS execution, or hardware proof.
 #define WFRAC_D1_FIXTURES_ONLY
 #include "test_deadline_d1.cpp"
@@ -449,13 +449,13 @@ int main() {
             << "; no SDK timing/TLS/network/cleanup guarantee\n";
   parser_tests(); contract_tests();
   const std::size_t baseline = tests.size();
-  require(baseline == 36, "retained D1 inventory drift needs explicit review");
+  require(baseline == 37, "retained D1 inventory drift needs explicit review");
   d2::register_tests();
   unsigned passed = 0;
   for (const auto& test : tests) {
     try { test.second(); ++passed; std::cout << "PASS " << test.first << '\n'; }
     catch (const std::exception& e) { std::cerr << "FAIL " << test.first << ": " << e.what() << '\n'; return 1; }
-    if (passed == baseline) std::cout << "D1: 36/36 cases PASS (retained pinned parser + synthetic policy)\n";
+    if (passed == baseline) std::cout << "D1: 37/37 cases PASS (retained pinned parser + synthetic policy)\n";
   }
   std::cout << "D2-P0-T: " << passed-baseline << '/' << tests.size()-baseline
             << " SYNTHETIC_PASS; actual pinned http_parser reused, no SDK I/O/TLS/teardown runtime\n";

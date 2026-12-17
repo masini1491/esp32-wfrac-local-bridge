@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -289,6 +290,12 @@ struct Attempt {
     error = result.error();
     output = result.publication();
   }
+  std::optional<wfrac_transport::SchemeAttemptDecision> handoff_scheme_evidence(
+      wfrac_transport::SchemeCache& cache) const {
+    const auto evidence = result.scheme_evidence();
+    if (!evidence) return std::nullopt;
+    return wfrac_transport::observe_scheme_attempt(&cache, scheme, *evidence);
+  }
 };
 
 std::string cl(const std::string& body = "abc", int status = 200) {
@@ -469,9 +476,24 @@ void contract_tests() {
     wfrac_transport::SchemeCache cache;
     const auto evidence = a.result.scheme_evidence();
     require(evidence == a.error, "published overflow is eligible scheme evidence");
-    auto decision = wfrac_transport::observe_scheme_attempt(&cache, Scheme::https, *evidence);
-    require(cache.knowledge == wfrac_transport::SchemeKnowledge::https_confirmed &&
-            decision.next_action == wfrac_transport::SchemeNextAction::stop, "existing overflow scheme evidence");
+    const auto decision = a.handoff_scheme_evidence(cache);
+    require(decision && cache.knowledge == wfrac_transport::SchemeKnowledge::https_confirmed &&
+            decision->next_action == wfrac_transport::SchemeNextAction::stop, "existing overflow scheme evidence");
+  });
+  add("L2/overflow with failed cleanup cannot update real SchemeCache", [] {
+    Response r{999, 999}; Attempt a(r, 10, 2);
+    a.receive(cl());
+    require(a.framing.status == 200 && a.error == Error::response_too_large,
+            "established transport and observed overflow");
+    a.finish(false, 0, false);
+    require(a.owner.failed_close && a.owner.socket_closes == 1 && !a.owner.may_start_next(),
+            "failed cleanup keeps owner quarantined");
+    require(a.error == Error::response_too_large && r.http_status == 0 && r.body_size == 0,
+            "retain overflow diagnostic without publishing a response");
+    wfrac_transport::SchemeCache cache{wfrac_transport::SchemeKnowledge::http_confirmed};
+    const auto decision = a.handoff_scheme_evidence(cache);
+    require(!decision && cache.knowledge == wfrac_transport::SchemeKnowledge::http_confirmed,
+            "ineligible evidence must not reach real SchemePolicy");
   });
   add("L2/timeout after possibly sent bytes no resend or downgrade", [] {
     Response r; Attempt a(r, 5); a.phase(1, "connect"); a.phase(4, "write");
