@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "deadline_budget.hpp"
 #include "http_parser.h"
 #include "wfrac_transport/scheme_policy.hpp"
 
@@ -36,24 +37,18 @@ struct Clock {
   }
 };
 struct Budget {
+  using State = wfrac_test::DeadlineBudget::State;
   Clock& clock;
-  std::int64_t last;
-  std::int64_t end = 0;
+  wfrac_test::DeadlineBudget deadline;
   Error error = Error::none;
-  Budget(Clock& c, std::uint32_t timeout) : clock(c), last(c.now) {
-    if (c.now < 0 || timeout == 0 ||
-        c.now > std::numeric_limits<std::int64_t>::max() - timeout) {
-      error = Error::invalid_argument;
-    } else {
-      end = c.now + timeout;
-    }
+  Budget(Clock& c, std::uint32_t timeout) : clock(c), deadline(c.now, timeout) {
+    if (deadline.state() == State::invalid_start) error = Error::invalid_argument;
   }
   std::int64_t remaining() {
-    if (error != Error::none) return 0;
-    if (clock.now < last) { error = Error::io_failure; return 0; }
-    last = clock.now;
-    if (clock.now >= end) { error = Error::timeout; return 0; }
-    return end - clock.now;
+    const auto left = deadline.remaining(clock.now);
+    if (deadline.state() == State::clock_fault) error = Error::io_failure;
+    if (deadline.state() == State::expired) error = Error::timeout;
+    return left;
   }
 };
 
