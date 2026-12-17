@@ -15,6 +15,7 @@
 
 #include "deadline_budget.hpp"
 #include "owner_lifecycle.hpp"
+#include "attempt_coordinator.hpp"
 #include "terminal_result.hpp"
 #include "http_parser.h"
 #include "wfrac_transport/scheme_policy.hpp"
@@ -193,32 +194,37 @@ struct Owner : wfrac_test::OwnerLifecycle {
     require(OwnerLifecycle::terminal(), "terminal transition must be unique");
     events.push_back("terminal");
   }
-  bool stop(Clock& clock, std::int64_t latency, bool close_ok) {
-    if (!begin_stop(in_flight)) {
+  bool stop(Clock& clock, std::int64_t latency, bool close_ok,
+            wfrac_test::AttemptCoordinator* coordinator = nullptr) {
+    if (!(coordinator ? coordinator->begin_cleanup(in_flight) : begin_stop(in_flight))) {
       if (in_flight != 0) events.push_back("quarantined");
       return false;
     }
     // Synthetic model latency only. Actual close timing remains UNPROVEN.
     if (!clock.advance(latency)) {
       failed_close = true;
-      observe_close(wfrac_test::CloseObservation::unknown);
+      if (coordinator) coordinator->observe_close(wfrac_test::CloseObservation::unknown);
+      else observe_close(wfrac_test::CloseObservation::unknown);
       return false;
     }
     if (!socket_closed) {
       ++socket_closes; events.push_back("socket-stop");
       if (!close_ok) {
         failed_close = true; events.push_back("quarantined");
-        observe_close(wfrac_test::CloseObservation::failed);
+        if (coordinator) coordinator->observe_close(wfrac_test::CloseObservation::failed);
+        else observe_close(wfrac_test::CloseObservation::failed);
         return false;
       }
       socket_closed = true;
     }
-    const bool accepted = observe_close(wfrac_test::CloseObservation::acknowledged);
+    const bool accepted = coordinator
+        ? coordinator->observe_close(wfrac_test::CloseObservation::acknowledged)
+        : observe_close(wfrac_test::CloseObservation::acknowledged);
     if (accepted) events.push_back("quiescent");
     return accepted;
   }
-  bool release() {
-    if (!OwnerLifecycle::release()) return false;
+  bool release(wfrac_test::AttemptCoordinator* coordinator = nullptr) {
+    if (!(coordinator ? coordinator->release() : OwnerLifecycle::release())) return false;
     ++tls_frees; events.push_back("tls-free");
     ++parser_frees; events.push_back("parser-free");
     caller_buffer = nullptr;
@@ -234,23 +240,29 @@ struct Attempt {
   Framing framing;
   Owner owner;
   wfrac_test::TerminalResult result;
+  wfrac_test::AttemptCoordinator coordinator;
   Response& output;
   Error error = Error::none;
   unsigned connect_attempts = 0, writes = 0, effective_io = 0;
   std::vector<std::int64_t> remaining_at_io;
   Scheme scheme = Scheme::https;
   explicit Attempt(Response& out, std::uint32_t timeout = 10, std::size_t cap = 32)
-      : budget(clock, timeout), framing(cap), output(out) { output = {}; }
+      : budget(clock, timeout), framing(cap), coordinator(budget.deadline, owner, result),
+        output(out) { output = {}; }
   bool checkpoint() {
-    if (result.decided()) return false;
-    if (budget.remaining() == 0) { decide(budget.error); return false; }
-    return true;
+    const bool was_decided = result.decided();
+    if (coordinator.checkpoint(clock.now)) return true;
+    if (!was_decided && result.decided()) {
+      error = result.error();
+      owner.events.push_back("terminal");
+    }
+    return false;
   }
   void decide(Error e) {
     // A final status from the parser witnesses establishment in this fake model.
-    if (!result.decide(e, {framing.status, framing.body.size()}, framing.status > 0)) return;
+    if (!coordinator.decide(e, {framing.status, framing.body.size()}, framing.status > 0)) return;
     error = result.error();
-    owner.terminal();
+    owner.events.push_back("terminal");
   }
   bool phase(std::int64_t duration, const std::string& progress) {
     if (!checkpoint()) return false;
@@ -280,22 +292,24 @@ struct Attempt {
     else if (!protocol_ok) decide(Error::tls_failure);
   }
   void finish(bool eof, std::int64_t cleanup = 0, bool close_ok = true) {
-    if (result.finalized()) return;
+    const bool already_finalized = result.finalized();
     if (!result.decided() && checkpoint()) {
       Error e = eof ? framing.eof() : framing.error;
       if (e == Error::none && !framing.final_complete) e = Error::io_failure;
       decide(e);
     }
     auto observation = wfrac_test::Cleanup::unknown;
-    if (owner.stop(clock, cleanup, close_ok)) {
-      require(owner.release(), "quiescence precedes release");
+    if (owner.stop(clock, cleanup, close_ok, &coordinator)) {
+      require(owner.release(&coordinator), "quiescence precedes release");
       observation = wfrac_test::Cleanup::acknowledged;
     } else if (owner.failed_close) {
       observation = wfrac_test::Cleanup::failed;
     }
-    result.finalize(observation);
-    error = result.error();
-    output = result.publication();
+    coordinator.finalize(observation);
+    if (!already_finalized) {
+      error = result.error();
+      output = result.publication();
+    }
   }
   std::optional<wfrac_transport::SchemeAttemptDecision> handoff_scheme_evidence(
       wfrac_transport::SchemeCache& cache) const {
