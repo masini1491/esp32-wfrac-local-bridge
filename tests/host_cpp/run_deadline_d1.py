@@ -52,6 +52,7 @@ def main():
                      "tests/host_cpp/deadline_budget.hpp", "tests/host_cpp/test_deadline_budget.cpp",
                      "tests/host_cpp/terminal_result.hpp", "tests/host_cpp/test_terminal_result.cpp",
                      "tests/host_cpp/owner_lifecycle.hpp", "tests/host_cpp/test_owner_lifecycle.cpp",
+                     "tests/host_cpp/attempt_coordinator.hpp", "tests/host_cpp/test_attempt_coordinator.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
         print(f"INPUT SHA256 {relative} {hashlib.sha256(content).hexdigest()}", flush=True)
@@ -76,6 +77,13 @@ def main():
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
              str(root / "tests/host_cpp/test_owner_lifecycle.cpp"), "-o", str(owner_exe)], root)
         run([str(owner_exe)], root)
+        coordinator_exe = build / ("attempt-coordinator.exe" if os.name == "nt" else "attempt-coordinator")
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             "-I", str(root / "components/wfrac_transport/include"),
+             str(root / "tests/host_cpp/test_attempt_coordinator.cpp"),
+             str(root / "components/wfrac_transport/src/scheme_policy.cpp"),
+             "-o", str(coordinator_exe)], root)
+        run([str(coordinator_exe)], root)
         for name, identity in PARSER_BLOBS.items():
             if args.sdk:
                 data = (args.sdk / "components" / "http_parser" / name).read_bytes()
