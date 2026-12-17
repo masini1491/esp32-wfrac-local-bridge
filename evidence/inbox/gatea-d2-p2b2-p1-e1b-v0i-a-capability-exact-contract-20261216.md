@@ -238,3 +238,61 @@ function New-AReceiptCandidate(
 ~~~
 
 Candidate builder uses finite fields and actual supplied counters; hard-coded zero inventory is a structural claim only valid after independent review of the entire invocation, not measured evidence. Child count and cleanup must not be inferred by the child; producer cleanup is local-only, independent terminal cleanup remains mandatory. Complete branch deliberately requires all five Git checks; any alternative reuse of existing state evidence requires reviewed schema change, not silent bypass. Builder rejects inconsistent COMPLETE/EXPECTED and bounds counts, but caller must enforce truthful partial outcomes and distinguish confirmed STOP from GAP; no arbitrary text. A null or non-A encoder result means no success emission. A15 must exercise Encode-A directly with 3073 ASCII X and verify O plus absent bytes; no oversize emission. A14 must share actual exception containment seam and A16 actual success-construction refusal seam; those seams are not yet implemented. The runner intentionally returns UNKNOWN after A13 and cannot produce complete expected receipt. No false completion by appending expected XOG. Remaining integration: shared A14/A16 seams, A15 call, exact counters and local cleanup, single finite terminal error mapping, bounded Git capture and trusted launcher, actual stdout byte emission and independent receiver. No runnable Prompt or final freeze. Strict section 5, all budgets and admission boundaries unchanged.
+
+## 13. Shared exception, overflow and interruption seams (2026-12-17)
+
+PAPER ONLY / DO NOT RUN. Candidate source additions to sections 11–12. A14 uses the same catch boundary intended for classification; only the synthetic injection is expected X. A16 uses the same success gate intended for receipt construction. Neither proves actual crash handling, OS cleanup or bridge behavior. No top-level invocation or native output.
+
+~~~powershell
+function Invoke-AClassification([object]$Value,[bool]$Inject=$false) {
+    try {
+        if ($Inject) {
+            throw [System.InvalidOperationException]::new('SYNTH_REJECT_EXCEPTION_14')
+        }
+        return (Classify-A -Value $Value)
+    } catch {
+        return [pscustomobject]@{Code='X';Literal=$null}
+    }
+}
+
+function Test-ASuccessGate([bool]$Interrupted,[bool]$Ready) {
+    if ($Interrupted -or -not $Ready) {
+        return [pscustomobject]@{Code='G';AllowSuccess=$false}
+    }
+    return [pscustomobject]@{Code='A';AllowSuccess=$true}
+}
+
+function Complete-AFixtures([object]$Prefix) {
+    # Prefix must be the captured result of the section 12 runner,
+    # not an externally supplied or reconstructed expected vector.
+    if ($Prefix.Count -ne 13 -or $Prefix.Match -cne 'UNKNOWN' -or
+        $Prefix.Vector -cne 'AAAAWWWWWIINI') { return $Prefix }
+    $observed = $Prefix.Vector
+    $attempted = $Prefix.Count
+    $attempted++
+    $r = Invoke-AClassification -Value $null -Inject $true
+    if ($r.Code -cne 'X' -or $null -ne $r.Literal) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $attempted++
+    $r = Encode-A -Body ('X' * 3073)
+    if ($r.Code -cne 'O' -or $null -ne $r.Bytes) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $attempted++
+    $r = Test-ASuccessGate -Interrupted $true -Ready $true
+    if ($r.Code -cne 'G' -or $r.AllowSuccess -ne $false) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $match = 'FAIL'
+    if ($observed -ceq 'AAAAWWWWWIINIXOG') { $match = 'PASS' }
+    return [pscustomobject]@{Vector=$observed;Count=$attempted;Match=$match}
+}
+~~~
+
+Required integration edits before freeze: in section 12 runner replace direct Classify-A call with Invoke-AClassification -Inject $false; unexpected X on normal cases is campaign GAP (not fixture mismatch or expected X), stop immediately and retain actual attempted count. In receipt builder COMPLETE/EXPECTED branch call Test-ASuccessGate using actual interruption and readiness state, require AllowSuccess true before constructing success; do not use literal false as evidence of no interruption. A16 exercises refusal decision only, not actual receipt emission or asynchronous interruption. Capture prefix from runner directly in same trusted scope, call Complete-AFixtures only on valid incomplete prefix; no caller-provided prefix or retry. Catch unexpected exceptions outside synthetic seam as GAP, never output error object/message/stack; strict terminating-error and inherited scope behavior still needs review. A14 catch currently maps all caught exceptions to X; integration must ensure injected exception is the expected type/message locally without emitting it, and unexpected failures in A14 are GAP, not false success. This is an explicit remaining source defect to resolve before freeze.
+
+Candidate terminal mapping: confirmed mismatch/contract violation STOP/1; missing evidence, unexpected exception, unavailable encoding or interruption GAP/2 unless confirmed violation; complete producer expected/0 only after actual all-16 results, validated finite body, local cleanup and required preflight. No fallback success or repeated emission. Independent receiver must still verify actual exit, terminal cleanup, delivery and elapsed. No native byte emission code yet: exact launcher/capture and failure behavior unbound. All 16 slots now have source candidates, not a complete integrated executable; no syntax/runtime test, no new admission, no policy or budget change. Strict section 5 unchanged.
