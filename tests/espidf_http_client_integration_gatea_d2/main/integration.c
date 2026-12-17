@@ -5,6 +5,7 @@
 #include "esp_http_client.h"
 #include "esp_transport.h"
 #include "sdkconfig.h"
+#include "receipt_format.h"
 #if !CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS || !CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT
 #error Required HTTPS and custom transport configuration missing
 #endif
@@ -53,7 +54,8 @@ static esp_err_t event_memory(esp_http_client_event_t *e)
     }
     return ESP_OK;
 }
-static bool witness(const char *url, unsigned kind)
+static bool witness(const char *url, unsigned kind, const receipt_oracle_t **observed,
+                    receipt_oracle_t *oracle)
 {
     owner_t o = {.fail_close = kind != 0};
     esp_transport_handle_t t = esp_transport_init();
@@ -86,10 +88,9 @@ static bool witness(const char *url, unsigned kind)
     if (kind == 0) ok = ok && closed == ESP_OK && cleaned == ESP_OK;
     if (kind == 1) ok = ok && observed_first_close_failure;
     if (kind == 2) ok = ok && reject_invalid_oracle;
-    printf("{\"phase\":\"oracle\",\"kind\":%u,\"first_close_ordinal\":%u,"
-           "\"first_close_return\":%d,\"explicit_close_return\":%d,"
-           "\"cleanup_return\":%d,\"quiescence\":\"UNPROVEN\"}\n",
-           kind, o.first_close_ordinal, o.first_close_return, (int)closed, (int)cleaned);
+    *oracle = (receipt_oracle_t){o.first_close_ordinal, o.first_close_return,
+                                  (int)closed, (int)cleaned};
+    *observed = oracle;
     esp_transport_destroy(t);
     return ok && o.destroys == 1;
 }
@@ -98,11 +99,13 @@ void app_main(void)
     const char *urls[] = {"http://fixture.invalid/", "https://fixture.invalid/"};
     unsigned passed = 0;
     for (unsigned s=0; s<2; ++s) for (unsigned k=0; k<3; ++k) {
-        bool ok = witness(urls[s], k);
-        printf("{\"scheme\":%u,\"witness\":%u,\"result\":\"%s\"}\n", s, k, ok ? "PASS" : "FAIL");
+        receipt_oracle_t oracle;
+        const receipt_oracle_t *observed = NULL;
+        bool ok = witness(urls[s], k, &observed, &oracle);
+        receipt_case(stdout, s, k, ok, observed);
         passed += ok;
     }
-    printf("{\"total\":6,\"passed\":%u,\"failed\":%u}\n", passed, 6-passed);
+    receipt_summary(stdout, passed);
     fflush(NULL);
     exit(passed == 6 ? EXIT_SUCCESS : EXIT_FAILURE);
 }
