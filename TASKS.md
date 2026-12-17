@@ -2,15 +2,7 @@
 
 > **Current Hot coordination only.** Completed work is preserved in Git/PR history rather than retained as executable Hot tasks.
 
-## P2-R-CI4 — Reusable Ownership / Quiescence State Model
-
-**HOT / ADMITTED — queue only; launch NOT AUTHORIZED / NOT_RUN.** User authorized sole-Hot admission on 2026-12-17. Planning baseline `0fdb42cb4e1f23fa86c3582a31646d66ba022207`.
-
-- Goal: extract D1 basic Owner lifecycle into a reusable SDK-free C++17 test-side state model. This is an incremental offline architecture improvement, not evidence of an observed production lifetime defect. Preserve CI2 budget and CI3 terminal result semantics.
-- Exact candidate paths: `tests/host_cpp/owner_lifecycle.hpp`, `tests/host_cpp/test_owner_lifecycle.cpp`, `tests/host_cpp/test_deadline_d1.cpp`, `tests/host_cpp/run_deadline_d1.py`. D1 must actually delegate lifecycle decisions to the shared component; retain fixture clock, resource counters, events and simulated callback effects. No real handles, caller buffer ownership or SDK dependencies in shared component. Preserve D1 Life compatibility for D2; no D2 edits, production changes, workflow or selector changes.
-- Ten standalone cases: O1 normal ordered lifecycle; O2 reject duplicate terminal decision; O3 reject new callbacks after terminal; O4 in-flight blocks close/release; O5 drained in-flight permits renewed cleanup confirmation; O6 failed close remains quarantined; O7 unknown close is not acknowledgement; O8 no blind second close after failed/unknown close; O9 reject early/double release; O10 next attempt only after released. Distinguish recoverable in-flight wait from sticky failed/unknown cleanup. Preserve clock failure and cleanup-overrun behavior. All six existing D1 L3 cases and CI3 overflow negative handoff must exercise shared lifecycle gates, not duplicate fixture-side decision logic. Preserve existing predicates and fixed inventories.
-- Runner: register independent strict C++17 executable and input hashes. Expected 106/106 = 10 owner + 11 terminal + 8 budget + 37 D1 + 26 D2-P0 + 14 D2-P1. Do not add D1 registrations or alter D2 inventory boundaries. Preserve pinned parser acquisition and existing test commands.
-- After separate launch approval: ordinary Linux Host CI only; actual staged selector dns=false/callback=false/compile=false before push; STOP on scope drift, unexpected routing or missing prerequisites. Isolated Draft PR, exact head/base/test merge/tree, actual counts and CI IDs, diff check; independent ChatGPT acceptance before merge/closure. No manual dispatch, Windows diagnostics, SDK build/runtime or real network/hardware. No claim of native quiescence, callback lifetime, actual cancellation, hard return or production resource safety.
+**Hot: EMPTY.** P2-R-CI4 closed / accepted for offline reusable ownership state model only (PR #38, candidate `0bb02fce8220d9f1465a98163eadeb7e1b8524c1`, merge `bb1f74a1d7b0e2fed05c50263d3c515ba2ef0020`, reviewed tree `553ddb18490f24edf6cf1634df97099b581e1cc6`, main Host CI 50075318019 / job 154381319476 PASS 25/25 steps and 106/106 cases). Candidate Host CI 50074629971 / job 154378903675 PASS 106/106; SDK Scope CI 50074630020 all false, SDK suites SKIPPED / NOT_RUN. Actual SDK cancellation, callback lifetime, hard synchronous return, TLS and physical quiescence remain UNPROVEN. No next task admitted.
 
 ### Prior closure evidence
 
