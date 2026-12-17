@@ -13,10 +13,10 @@
 #include <utility>
 #include <vector>
 
-#include "deadline_budget.hpp"
-#include "owner_lifecycle.hpp"
-#include "attempt_coordinator.hpp"
-#include "terminal_result.hpp"
+#include "wfrac_transport/deadline_budget.hpp"
+#include "wfrac_transport/owner_lifecycle.hpp"
+#include "wfrac_transport/attempt_coordinator.hpp"
+#include "wfrac_transport/terminal_result.hpp"
 #include "http_parser.h"
 #include "wfrac_transport/scheme_policy.hpp"
 
@@ -41,9 +41,9 @@ struct Clock {
   }
 };
 struct Budget {
-  using State = wfrac_test::DeadlineBudget::State;
+  using State = wfrac_transport::DeadlineBudget::State;
   Clock& clock;
-  wfrac_test::DeadlineBudget deadline;
+  wfrac_transport::DeadlineBudget deadline;
   Error error = Error::none;
   Budget(Clock& c, std::uint32_t timeout) : clock(c), deadline(c.now, timeout) {
     if (deadline.state() == State::invalid_start) error = Error::invalid_argument;
@@ -176,8 +176,8 @@ struct Framing {
   }
 };
 
-using Life = wfrac_test::Life;
-struct Owner : wfrac_test::OwnerLifecycle {
+using Life = wfrac_transport::Life;
+struct Owner : wfrac_transport::OwnerLifecycle {
   unsigned in_flight = 0;
   unsigned socket_closes = 0, tls_frees = 0, parser_frees = 0;
   unsigned accepted_callbacks = 0, rejected_callbacks = 0;
@@ -195,7 +195,7 @@ struct Owner : wfrac_test::OwnerLifecycle {
     events.push_back("terminal");
   }
   bool stop(Clock& clock, std::int64_t latency, bool close_ok,
-            wfrac_test::AttemptCoordinator* coordinator = nullptr) {
+            wfrac_transport::AttemptCoordinator* coordinator = nullptr) {
     if (!(coordinator ? coordinator->begin_cleanup(in_flight) : begin_stop(in_flight))) {
       if (in_flight != 0) events.push_back("quarantined");
       return false;
@@ -203,27 +203,27 @@ struct Owner : wfrac_test::OwnerLifecycle {
     // Synthetic model latency only. Actual close timing remains UNPROVEN.
     if (!clock.advance(latency)) {
       failed_close = true;
-      if (coordinator) coordinator->observe_close(wfrac_test::CloseObservation::unknown);
-      else observe_close(wfrac_test::CloseObservation::unknown);
+      if (coordinator) coordinator->observe_close(wfrac_transport::CloseObservation::unknown);
+      else observe_close(wfrac_transport::CloseObservation::unknown);
       return false;
     }
     if (!socket_closed) {
       ++socket_closes; events.push_back("socket-stop");
       if (!close_ok) {
         failed_close = true; events.push_back("quarantined");
-        if (coordinator) coordinator->observe_close(wfrac_test::CloseObservation::failed);
-        else observe_close(wfrac_test::CloseObservation::failed);
+        if (coordinator) coordinator->observe_close(wfrac_transport::CloseObservation::failed);
+        else observe_close(wfrac_transport::CloseObservation::failed);
         return false;
       }
       socket_closed = true;
     }
     const bool accepted = coordinator
-        ? coordinator->observe_close(wfrac_test::CloseObservation::acknowledged)
-        : observe_close(wfrac_test::CloseObservation::acknowledged);
+        ? coordinator->observe_close(wfrac_transport::CloseObservation::acknowledged)
+        : observe_close(wfrac_transport::CloseObservation::acknowledged);
     if (accepted) events.push_back("quiescent");
     return accepted;
   }
-  bool release(wfrac_test::AttemptCoordinator* coordinator = nullptr) {
+  bool release(wfrac_transport::AttemptCoordinator* coordinator = nullptr) {
     if (!(coordinator ? coordinator->release() : OwnerLifecycle::release())) return false;
     ++tls_frees; events.push_back("tls-free");
     ++parser_frees; events.push_back("parser-free");
@@ -239,8 +239,8 @@ struct Attempt {
   Budget budget;
   Framing framing;
   Owner owner;
-  wfrac_test::TerminalResult result;
-  wfrac_test::AttemptCoordinator coordinator;
+  wfrac_transport::TerminalResult result;
+  wfrac_transport::AttemptCoordinator coordinator;
   Response& output;
   Error error = Error::none;
   unsigned connect_attempts = 0, writes = 0, effective_io = 0;
@@ -298,12 +298,12 @@ struct Attempt {
       if (e == Error::none && !framing.final_complete) e = Error::io_failure;
       decide(e);
     }
-    auto observation = wfrac_test::Cleanup::unknown;
+    auto observation = wfrac_transport::Cleanup::unknown;
     if (owner.stop(clock, cleanup, close_ok, &coordinator)) {
       require(owner.release(&coordinator), "quiescence precedes release");
-      observation = wfrac_test::Cleanup::acknowledged;
+      observation = wfrac_transport::Cleanup::acknowledged;
     } else if (owner.failed_close) {
-      observation = wfrac_test::Cleanup::failed;
+      observation = wfrac_transport::Cleanup::failed;
     }
     coordinator.finalize(observation);
     if (!already_finalized) {
