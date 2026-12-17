@@ -49,6 +49,7 @@ def main():
     print(f"TESTED CHECKOUT SHA: {revision}", flush=True)
     for relative in ("tests/host_cpp/test_deadline_d1.cpp", "tests/host_cpp/test_deadline_d2_p0.cpp",
                      "tests/host_cpp/test_deadline_d2_p1.cpp",
+                     "tests/host_cpp/deadline_budget.hpp", "tests/host_cpp/test_deadline_budget.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
         print(f"INPUT SHA256 {relative} {hashlib.sha256(content).hexdigest()}", flush=True)
@@ -58,6 +59,10 @@ def main():
         run([compiler, "--version"], root)
     with tempfile.TemporaryDirectory(prefix="wfrac-d1-") as temp:
         build = Path(temp)
+        budget_exe = build / ("deadline-budget.exe" if os.name == "nt" else "deadline-budget")
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             str(root / "tests/host_cpp/test_deadline_budget.cpp"), "-o", str(budget_exe)], root)
+        run([str(budget_exe)], root)
         for name, identity in PARSER_BLOBS.items():
             if args.sdk:
                 data = (args.sdk / "components" / "http_parser" / name).read_bytes()
