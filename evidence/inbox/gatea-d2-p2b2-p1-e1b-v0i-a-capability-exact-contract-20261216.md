@@ -100,3 +100,56 @@ BF-03 minimum candidate disposition: visible six-row finite grammar and matching
 User authorizes paper evaluation and integration only. Public App Server documentation (https://learn.chatgpt.com/docs/app-server) describes rich-client protocol and streamed events, not proof of installed desktop UI clock or exit semantics. Prefer independent user observation over custom observer or transcript inspection for timing. Candidate user uses an already available independent elapsed stopwatch, starts before any campaign preparation/preflight (including prompt submission; no hidden prior campaign work), stops only after native terminal result, required delivery and cleanup evidence are observed and acquisition record finalized. Later offline review is distinct; if transfer is necessary to complete acquisition, include it before stop. No pause, restart, subtraction of model overhead, retry or inferred start/end. User records attempt binding, observed elapsed, display resolution, start/end observation and any uncertainty; no private identifiers. Conservative upper bound must include established measurement uncertainty and rounding; no arbitrary assumed human reaction bound. If ordering, uncertainty or coverage cannot be established, timing UNKNOWN; confirmed elapsed >60 s STOP, otherwise PASS only if justified upper bound <=60 s. Human observation is independent of producer, not an OS hard deadline or independent proof of cleanup. No timer operation authorized now.
 
 Native Shell receipt remains separate: match exact invocation and attempt, inspect all six finite rows and terminal marker, observe native terminal status. This establishes visible semantic receipt only; exact received bytes/LF, hidden output/truncation and child exit propagation remain UNKNOWN absent additional evidence. Keep strict section 5 six-plus-two contract until independently reviewed and explicitly approved replacement; no claim that stopwatch or UI alone satisfies it. Candidate timing can populate receiver elapsed only after exact schema, uncertainty method and evidence custody/transfer are frozen. No new observer, transcript read, API call, launch, policy or budget. If remaining evidence cannot be established, STOP before attempt; separately consider a narrowly authorized existing transcript or reduced-claim contract, not automatic fallback. BF-03 timing design narrowed but OPEN; BF-02 actual binding and BF-C1 OPEN; A/B NOT_ADMITTED, Prompt NOT READY, T2 NOT APPROVED. Preserve 16 fixtures, 60/45 s limits, zero real inventory and all original allocations.
+
+## 11. Final-review preparation: layered claims and source fragments (2026-12-17)
+
+PAPER CANDIDATE / DO NOT RUN. User authorizes preparation, not admission or replacement of section 5. Separate CLASSIFIER_LOCAL, PRODUCER_BOUND, VISIBLE_SEMANTIC_RECEIPT, RAW_DELIVERY, EXIT_PROPAGATION, CLEANUP and FULL_ELAPSED evidence fields, each PASS/FAIL/UNKNOWN. Confirmed contract violation -> STOP; missing mandatory evidence -> EVIDENCE_GAP; all strict requirements independently satisfied -> eligible for strict PASS review. SEMANTIC_ONLY is a descriptive partial result, not overall PASS or permission for B. No reduced-claim campaign admitted; before any attempt, independent review and explicit approval must specify whether a partial result has sufficient value despite unresolved raw delivery. B requires actual approved T2 route and its own evidence, not inheritance of semantic PASS.
+
+### 11.1 Pure source candidates (not a complete script)
+
+The following PowerShell fragments specify classifier and strict pre-emission serialization. No invocation, output or exit statement is supplied. No filesystem, registry, environment or network read. Functions return typed objects; caller must capture all returns and suppress incidental pipeline output. Exact integration, scope collision, inherited preferences, encoding of native output and exception containment remain review gates.
+
+~~~powershell
+function Classify-A([object]$Value) {
+    if ($null -eq $Value) { return [pscustomobject]@{Code='N';Literal=$null} }
+    if ($Value -isnot [string]) { return [pscustomobject]@{Code='I';Literal=$null} }
+    if ($Value.Length -eq 0 -or $Value.Length -gt 1024) {
+        return [pscustomobject]@{Code='I';Literal=$null}
+    }
+    foreach ($literal in @(
+        'C:\Program Files\Windows Kits\10',
+        'C:\Program Files\Windows Kits\10\',
+        'C:\Program Files (x86)\Windows Kits\10',
+        'C:\Program Files (x86)\Windows Kits\10\'
+    )) {
+        if ([string]::Equals($Value,$literal,[StringComparison]::Ordinal)) {
+            return [pscustomobject]@{Code='A';Literal=$Value}
+        }
+    }
+    return [pscustomobject]@{Code='W';Literal=$null}
+}
+
+function Encode-A([string]$Body) {
+    $encoding = [System.Text.UTF8Encoding]::new($false,$true)
+    if ($encoding.GetByteCount($Body) -gt 3072) {
+        return [pscustomobject]@{Code='O';Bytes=$null}
+    }
+    if ($Body -cmatch '[^\x20-\x7E\n]' -or
+        -not $Body.EndsWith([string][char]10,[StringComparison]::Ordinal) -or
+        [regex]::Matches($Body,'\n').Count -ne 6 -or
+        $Body.Contains(([string][char]10)+([string][char]10))) {
+        return [pscustomobject]@{Code='I';Bytes=$null}
+    }
+    return [pscustomobject]@{Code='A';Bytes=$encoding.GetBytes($Body)}
+}
+~~~
+
+Encode-A is a size/character/row guard, not a full schema validator: exact field grammar, finite enums, widths, attempt and counts must be validated before emission. A15 supplies 3073 ASCII X to this same guard and expects O before row validation. A01–A13 use exact section 3 inputs and verify positive literal identity or absent rejected literal; A14 injected exception maps X only at its source seam, A16 simulated interruption maps G only at its subcase seam. Actual unexpected exception or interruption cannot count as fixture success. Canonical expected vector AAAAWWWWWIINIXOG. No fixture executed. No claim of PowerShell parser or runtime validation.
+
+### 11.2 Launch, preflight and exit propagation candidate
+
+Use section 9 selected absolute executables only. One native PowerShell child, NoProfile and NonInteractive, fixed reviewed source bytes; no PATH fallback, temp script or extra shell launch. Exact Codex native tool invocation, argument encoding, working directory, parent identity and token evidence must be established before freeze. Git five operations remain exactly section 2, each at most once, fixed cwd, bounded private capture, no optional locks, network or sync. Candidate exit mapping: producer complete expected=0, confirmed STOP=1, producer GAP=2; any other exit or missing terminal status UNKNOWN unless independently confirmed violation. Wrapper must preserve actual child exit, not overwrite it with a later successful command; no subsequent command after terminal propagation. No executable wrapper supplied because actual launcher and propagation semantics remain unbound. No raw Git output or exception emission. Unknown Git config/filter/traversal/capture bounds block preflight; no implicit process allowance. Freeze exact subprocess count and capture/timeout mechanisms before approval, not after execution.
+
+### 11.3 Receiver and final-review checklist
+
+Use section 10 user stopwatch candidate, independent conservative upper bound, no guessed reaction margin. Bind exact attempt to visible native invocation and six rows; terminal status and marker are semantic evidence only. Section 5 receiver rows remain required for strict PASS; no reconstructed bytes, inferred LF, invented exit code or self-certified cleanup. Separate review of whether SEMANTIC_ONLY justifies a separately approved A campaign; no B admission from it. Review questions: (1) source fragments and all 16 fixture seams, (2) actual launch/preflight and exit propagation, (3) receiver grammar/byte bounds and independent terminal cleanup, (4) clock coverage and uncertainty, (5) actual pre-egress boundary and B noninheritance, (6) whether partial capability result is worth a campaign. This is preparation, not final-review-ready exact invocation: missing bindings and full integrated source prevent freeze. No runnable Prompt, new evidence acquisition, execution, policy or allocation. A/B NOT_ADMITTED, T2 NOT APPROVED; all original limits unchanged.
