@@ -1,16 +1,16 @@
-#include "terminal_result.hpp"
+#include "wfrac_transport/terminal_result.hpp"
 
 #include <iostream>
 #include <stdexcept>
 #include <utility>
 
-#include "deadline_budget.hpp"
+#include "wfrac_transport/deadline_budget.hpp"
 #include "wfrac_transport/scheme_policy.hpp"
 
 namespace {
-using wfrac_test::Cleanup;
-using wfrac_test::DeadlineBudget;
-using wfrac_test::TerminalResult;
+using wfrac_transport::Cleanup;
+using wfrac_transport::DeadlineBudget;
+using wfrac_transport::TerminalResult;
 using Error = TerminalResult::Error;
 using namespace wfrac_transport;
 

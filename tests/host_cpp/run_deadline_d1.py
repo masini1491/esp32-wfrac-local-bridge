@@ -49,10 +49,12 @@ def main():
     print(f"TESTED CHECKOUT SHA: {revision}", flush=True)
     for relative in ("tests/host_cpp/test_deadline_d1.cpp", "tests/host_cpp/test_deadline_d2_p0.cpp",
                      "tests/host_cpp/test_deadline_d2_p1.cpp",
-                     "tests/host_cpp/deadline_budget.hpp", "tests/host_cpp/test_deadline_budget.cpp",
-                     "tests/host_cpp/terminal_result.hpp", "tests/host_cpp/test_terminal_result.cpp",
-                     "tests/host_cpp/owner_lifecycle.hpp", "tests/host_cpp/test_owner_lifecycle.cpp",
-                     "tests/host_cpp/attempt_coordinator.hpp", "tests/host_cpp/test_attempt_coordinator.cpp",
+                     "components/wfrac_transport/include/wfrac_transport/deadline_budget.hpp", "tests/host_cpp/test_deadline_budget.cpp",
+                     "components/wfrac_transport/include/wfrac_transport/terminal_result.hpp", "tests/host_cpp/test_terminal_result.cpp",
+                     "components/wfrac_transport/include/wfrac_transport/owner_lifecycle.hpp", "tests/host_cpp/test_owner_lifecycle.cpp",
+                     "components/wfrac_transport/include/wfrac_transport/attempt_coordinator.hpp", "tests/host_cpp/test_attempt_coordinator.cpp",
+                     "components/wfrac_transport/src/attempt_coordinator.cpp",
+                     "components/wfrac_transport/src/scheme_policy.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
         print(f"INPUT SHA256 {relative} {hashlib.sha256(content).hexdigest()}", flush=True)
@@ -62,26 +64,35 @@ def main():
         run([compiler, "--version"], root)
     with tempfile.TemporaryDirectory(prefix="wfrac-d1-") as temp:
         build = Path(temp)
+        transport = root / "components/wfrac_transport"
+        attempt_object = build / "attempt_coordinator.o"
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             "-I", str(transport / "include"), "-c",
+             str(transport / "src/attempt_coordinator.cpp"), "-o", str(attempt_object)], root)
         budget_exe = build / ("deadline-budget.exe" if os.name == "nt" else "deadline-budget")
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-             str(root / "tests/host_cpp/test_deadline_budget.cpp"), "-o", str(budget_exe)], root)
+             "-I", str(transport / "include"),
+             str(root / "tests/host_cpp/test_deadline_budget.cpp"), str(attempt_object),
+             "-o", str(budget_exe)], root)
         run([str(budget_exe)], root)
         terminal_exe = build / ("terminal-result.exe" if os.name == "nt" else "terminal-result")
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
              "-I", str(root / "components/wfrac_transport/include"),
              str(root / "tests/host_cpp/test_terminal_result.cpp"),
-             str(root / "components/wfrac_transport/src/scheme_policy.cpp"),
+             str(attempt_object), str(transport / "src/scheme_policy.cpp"),
              "-o", str(terminal_exe)], root)
         run([str(terminal_exe)], root)
         owner_exe = build / ("owner-lifecycle.exe" if os.name == "nt" else "owner-lifecycle")
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-             str(root / "tests/host_cpp/test_owner_lifecycle.cpp"), "-o", str(owner_exe)], root)
+             "-I", str(transport / "include"),
+             str(root / "tests/host_cpp/test_owner_lifecycle.cpp"), str(attempt_object),
+             "-o", str(owner_exe)], root)
         run([str(owner_exe)], root)
         coordinator_exe = build / ("attempt-coordinator.exe" if os.name == "nt" else "attempt-coordinator")
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
              "-I", str(root / "components/wfrac_transport/include"),
              str(root / "tests/host_cpp/test_attempt_coordinator.cpp"),
-             str(root / "components/wfrac_transport/src/scheme_policy.cpp"),
+             str(attempt_object), str(transport / "src/scheme_policy.cpp"),
              "-o", str(coordinator_exe)], root)
         run([str(coordinator_exe)], root)
         for name, identity in PARSER_BLOBS.items():
@@ -104,7 +115,7 @@ def main():
         run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
              "-I", str(build), "-I", str(root / "components/wfrac_transport/include"),
              str(root / "tests/host_cpp/test_deadline_d2_p1.cpp"),
-             str(root / "components/wfrac_transport/src/scheme_policy.cpp"),
+             str(attempt_object), str(transport / "src/scheme_policy.cpp"),
              str(obj), "-o", str(exe)], root)
         run([str(exe)], root)
 

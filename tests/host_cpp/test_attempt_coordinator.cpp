@@ -1,13 +1,17 @@
-#include "attempt_coordinator.hpp"
+#include "wfrac_transport/attempt_coordinator.hpp"
 #include "wfrac_transport/scheme_policy.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <utility>
+#include <type_traits>
 
 namespace {
-using namespace wfrac_test;
 using namespace wfrac_transport;
 using Error = TransportError;
+static_assert(!std::is_copy_constructible_v<AttemptCoordinator>);
+static_assert(!std::is_copy_assignable_v<AttemptCoordinator>);
+static_assert(!std::is_move_constructible_v<AttemptCoordinator>);
+static_assert(!std::is_move_assignable_v<AttemptCoordinator>);
 void check(bool value) { if (!value) throw std::runtime_error("coordinator assertion"); }
 struct Fixture {
   DeadlineBudget budget{0, 10};

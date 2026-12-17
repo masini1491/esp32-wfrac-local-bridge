@@ -37,7 +37,7 @@ COMPONENTS = {
         "requires": ("wfrac_protocol",),
     },
     "wfrac_transport": {
-        "sources": ("src/scheme_policy.cpp",),
+        "sources": ("src/scheme_policy.cpp", "src/attempt_coordinator.cpp"),
         "requires": (),
     },
     "wfrac_client": {
@@ -275,8 +275,8 @@ def validate_manifests(repo_root: Path, started: float, env: dict[str, str]) -> 
         print(f"MANIFEST_PASS component={name} sources={len(resolved_sources)} requires="+
               ",".join(expected["requires"]), flush=True)
 
-    if total_sources != 20:
-        raise BuildFailure(f"reviewed source manifest count changed: {total_sources}, expected 20")
+    if total_sources != 21:
+        raise BuildFailure(f"reviewed source manifest count changed: {total_sources}, expected 21")
     tracked_args = ["git", "ls-files", "--error-unmatch", "--", *cmake_paths, *expected_tracked]
     tracked = run_checked(tracked_args, cwd=repo_root, env=env,
                           timeout=COMMAND_TIMEOUT_SECONDS, started=started, phase="tracked source check")
@@ -355,6 +355,7 @@ def validate_external_consumer(repo_root: Path, build_root: Path, archives: list
             ("wfrac_device_model", "wfrac_device_model__src__protocol_mapping_cpp.o"),
             ("wfrac_api", "wfrac_api__src__api_response_cpp.o"),
             ("wfrac_transport", "wfrac_transport__src__scheme_policy_cpp.o"),
+            ("wfrac_transport", "wfrac_transport__src__attempt_coordinator_cpp.o"),
             ("wfrac_client", "wfrac_client__src__request_executor_cpp.o"),
             ("wfrac_persistence", "wfrac_persistence__src__records_cpp.o"),
         )
@@ -366,7 +367,7 @@ def validate_external_consumer(repo_root: Path, build_root: Path, archives: list
             if member not in map_text:
                 raise BuildFailure("consumer link map lacks required archive member: " + member)
             print("EXTERNAL_CONSUMER_MEMBER=" + member, flush=True)
-        print("EXTERNAL_CONSUMER_MEMBER_MAP=PASS members=6/6", flush=True)
+        print("EXTERNAL_CONSUMER_MEMBER_MAP=PASS members=7/7", flush=True)
         results[current_stage] = "PASS"
         current_stage = None
 
@@ -520,8 +521,8 @@ def main() -> int:
                 archives.append(archive)
                 print(f"ARCHIVE_PASS component={name} members={len(members)} bytes={archive.stat().st_size}", flush=True)
 
-            if sum(map(len, all_objects.values())) != 20 or len(archives) != 6:
-                raise BuildFailure("final object/archive count differs from 20/6")
+            if sum(map(len, all_objects.values())) != 21 or len(archives) != 6:
+                raise BuildFailure("final object/archive count differs from 21/6")
 
             link_map = build_root / "portable-all-objects.map"
             linked = build_root / "portable-all-objects.so"
@@ -545,10 +546,10 @@ def main() -> int:
             external_consumer_started = True
             validate_external_consumer(repo_root, build_root, archives, compiler, env, started)
 
-            print("SOURCE_COUNT=20", flush=True)
-            print("OBJECT_COUNT=20", flush=True)
+            print("SOURCE_COUNT=21", flush=True)
+            print("OBJECT_COUNT=21", flush=True)
             print("ARCHIVE_COUNT=6", flush=True)
-            print("LINK_MAP_OBJECTS=20/20", flush=True)
+            print("LINK_MAP_OBJECTS=21/21", flush=True)
             print("FINAL_LINK=PASS --no-undefined whole-archive", flush=True)
             print("LINK_ARTIFACT_NOT_EXECUTED=true", flush=True)
             print("PORTABLE_BUILD_LINK_RESULT=PASS", flush=True)

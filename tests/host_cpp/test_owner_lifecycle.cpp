@@ -1,10 +1,10 @@
-#include "owner_lifecycle.hpp"
+#include "wfrac_transport/owner_lifecycle.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <utility>
 
 namespace {
-using namespace wfrac_test;
+using namespace wfrac_transport;
 void check(bool ok) { if (!ok) throw std::runtime_error("lifecycle assertion"); }
 using Test = std::pair<const char*, void(*)()>;
 const Test tests[] = {

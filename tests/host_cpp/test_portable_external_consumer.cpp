@@ -7,6 +7,7 @@
 #include "wfrac_persistence/records.hpp"
 #include "wfrac_protocol/aircon_state.hpp"
 #include "wfrac_protocol/crc16.hpp"
+#include "wfrac_transport/attempt_coordinator.hpp"
 #include "wfrac_transport/scheme_policy.hpp"
 
 namespace {
@@ -63,11 +64,18 @@ int main() {
   const auto persistence_error = wfrac_persistence::encode_scheme(
       wfrac_transport::SchemeKnowledge::https_confirmed, &record);
 
+  wfrac_transport::DeadlineBudget budget{0, 10};
+  wfrac_transport::OwnerLifecycle owner;
+  wfrac_transport::TerminalResult terminal;
+  wfrac_transport::AttemptCoordinator attempt{budget, owner, terminal};
+  const bool attempt_ready = attempt.checkpoint(1);
+
   // Keep every external API call observably referenced in the linked consumer.
   volatile int link_witness = static_cast<int>(crc);
   link_witness += static_cast<int>(api_error);
   link_witness += static_cast<int>(scheme_error);
   link_witness += static_cast<int>(transport_error);
   link_witness += static_cast<int>(persistence_error);
+  link_witness += static_cast<int>(attempt_ready);
   return link_witness == -1 ? 1 : 0;
 }
