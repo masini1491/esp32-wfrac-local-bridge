@@ -611,5 +611,11 @@ class ContractValidatorTests(unittest.TestCase):
         self.assert_rejected(lambda c: c["transport_security_r7"]["authentication_boundaries"].update(operator_id_is_transport_authentication=True))
 
 
+def load_tests(loader, tests, pattern):
+    receipt_dir = ROOT / "tests/espidf_http_client_integration_gatea_d2"
+    tests.addTests(loader.discover(str(receipt_dir), pattern="test_receipts.py"))
+    return tests
+
+
 if __name__ == "__main__":
     unittest.main()
