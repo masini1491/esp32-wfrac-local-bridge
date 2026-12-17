@@ -153,3 +153,88 @@ Use section 9 selected absolute executables only. One native PowerShell child, N
 ### 11.3 Receiver and final-review checklist
 
 Use section 10 user stopwatch candidate, independent conservative upper bound, no guessed reaction margin. Bind exact attempt to visible native invocation and six rows; terminal status and marker are semantic evidence only. Section 5 receiver rows remain required for strict PASS; no reconstructed bytes, inferred LF, invented exit code or self-certified cleanup. Separate review of whether SEMANTIC_ONLY justifies a separately approved A campaign; no B admission from it. Review questions: (1) source fragments and all 16 fixture seams, (2) actual launch/preflight and exit propagation, (3) receiver grammar/byte bounds and independent terminal cleanup, (4) clock coverage and uncertainty, (5) actual pre-egress boundary and B noninheritance, (6) whether partial capability result is worth a campaign. This is preparation, not final-review-ready exact invocation: missing bindings and full integrated source prevent freeze. No runnable Prompt, new evidence acquisition, execution, policy or allocation. A/B NOT_ADMITTED, T2 NOT APPROVED; all original limits unchanged.
+
+## 12. Fixture runner and finite receipt integration candidate (2026-12-17)
+
+PAPER ONLY / DO NOT RUN. Complements section 11; no top-level invocation, native emission, host reads or executable wrapper. Functions below are source candidates, not parser-tested. The eventual caller must establish isolated scope, strict error containment and actual context/preflight before calling. No arbitrary error rendering. A mismatch stops the fixture sequence; do not fabricate unexecuted slots. The expected vector is used only for comparison, never substituted for observed outcomes.
+
+~~~powershell
+function Invoke-AFixtures {
+    $inputs = [object[]]::new(13)
+    $inputs[0] = 'C:\Program Files\Windows Kits\10'
+    $inputs[1] = 'C:\Program Files\Windows Kits\10\'
+    $inputs[2] = 'C:\Program Files (x86)\Windows Kits\10'
+    $inputs[3] = 'C:\Program Files (x86)\Windows Kits\10\'
+    $inputs[4] = 'c:\Program Files\Windows Kits\10'
+    $inputs[5] = 'D:\Program Files\Windows Kits\10'
+    $inputs[6] = 'C:\Users\SYNTH_ONLY\Windows Kits\10'
+    $inputs[7] = '\\SYNTH_ONLY\Share\Windows Kits\10'
+    $inputs[8] = 'C:\Program Files\Windows Kits\10\extra'
+    $inputs[9] = ''
+    $inputs[10] = 'X' * 1025
+    $inputs[11] = $null
+    $inputs[12] = [int]7
+    $expected = 'AAAAWWWWWIINIXOG'
+    $observed = ''
+    $attempted = 0
+    for ($i=0; $i -lt 13; $i++) {
+        $attempted++
+        $result = Classify-A -Value $inputs[$i]
+        $code = $result.Code
+        if ($code -cnotmatch '\A[AWIN]\z') {
+            return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+        }
+        $observed += $code
+        if ($code -cne [string]$expected[$i] -or
+            ($code -ceq 'A' -and -not [string]::Equals($result.Literal,$inputs[$i],[StringComparison]::Ordinal)) -or
+            ($code -cne 'A' -and $null -ne $result.Literal)) {
+            return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+        }
+    }
+    # A14 and A16 require shared production seams, not fabricated codes.
+    # Return incomplete until those seams and their integration are reviewed.
+    return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='UNKNOWN'}
+}
+
+function New-AReceiptCandidate(
+    [string]$Attempt, [string]$Context, [string]$Repo,
+    [string]$Token, [string]$Vector, [string]$Match,
+    [int]$GitCount, [int]$ChildCount, [int]$FixtureCount,
+    [string]$Cleanup, [string]$Producer, [string]$Result,
+    [string]$Reason
+) {
+    if ($Attempt -cnotmatch '\A[0-9A-F]{16}\z' -or
+        $Vector -cnotmatch '\A[AWINXOG]{0,16}\z' -or
+        $GitCount -lt 0 -or $GitCount -gt 5 -or
+        $ChildCount -lt 0 -or $ChildCount -gt 1 -or
+        $FixtureCount -lt 0 -or $FixtureCount -gt 16 -or
+        $Vector.Length -gt $FixtureCount) { return $null }
+    foreach ($status in @($Context,$Repo,$Token,$Match,$Cleanup)) {
+        if ($status -cnotmatch '\A(PASS|FAIL|UNKNOWN)\z') { return $null }
+    }
+    if ($Producer -cnotmatch '\A(COMPLETE|STOP|GAP)\z' -or
+        $Result -cnotmatch '\A(EXPECTED|STOP|GAP)\z' -or
+        $Reason -cnotmatch '\A(NONE|PRECHECK|MISMATCH|EXCEPTION|ENCODING|INCOMPLETE)\z') {
+        return $null
+    }
+    if ($Producer -ceq 'COMPLETE' -or $Result -ceq 'EXPECTED') {
+        if ($Producer -cne 'COMPLETE' -or $Result -cne 'EXPECTED' -or
+            $Reason -cne 'NONE' -or $Vector -cne 'AAAAWWWWWIINIXOG' -or
+            $FixtureCount -ne 16 -or $ChildCount -ne 1 -or $GitCount -ne 5 -or
+            $Context -cne 'PASS' -or $Repo -cne 'PASS' -or
+            $Token -cne 'PASS' -or $Match -cne 'PASS' -or
+            $Cleanup -cne 'PASS') { return $null }
+    } elseif ($Producer -cne $Result -or $Reason -ceq 'NONE') { return $null }
+    $rows = @(
+        "RECIPE=ACAP1;ATTEMPT=$Attempt"
+        "CONTEXT=$Context;REPO=$Repo;TOKEN=$Token"
+        "FIXTURES=$Vector;MATCH=$Match"
+        "COUNTS=GIT=$GitCount,CHILD=$ChildCount,FIXTURE=$FixtureCount;REG=0;ROOT=0;FILES=0;HASH=0"
+        "CLEANUP=$Cleanup;PRODUCER=$Producer"
+        "RESULT=$Result;REASON=$Reason"
+    )
+    return (Encode-A -Body (($rows -join [char]10)+[char]10))
+}
+~~~
+
+Candidate builder uses finite fields and actual supplied counters; hard-coded zero inventory is a structural claim only valid after independent review of the entire invocation, not measured evidence. Child count and cleanup must not be inferred by the child; producer cleanup is local-only, independent terminal cleanup remains mandatory. Complete branch deliberately requires all five Git checks; any alternative reuse of existing state evidence requires reviewed schema change, not silent bypass. Builder rejects inconsistent COMPLETE/EXPECTED and bounds counts, but caller must enforce truthful partial outcomes and distinguish confirmed STOP from GAP; no arbitrary text. A null or non-A encoder result means no success emission. A15 must exercise Encode-A directly with 3073 ASCII X and verify O plus absent bytes; no oversize emission. A14 must share actual exception containment seam and A16 actual success-construction refusal seam; those seams are not yet implemented. The runner intentionally returns UNKNOWN after A13 and cannot produce complete expected receipt. No false completion by appending expected XOG. Remaining integration: shared A14/A16 seams, A15 call, exact counters and local cleanup, single finite terminal error mapping, bounded Git capture and trusted launcher, actual stdout byte emission and independent receiver. No runnable Prompt or final freeze. Strict section 5, all budgets and admission boundaries unchanged.
