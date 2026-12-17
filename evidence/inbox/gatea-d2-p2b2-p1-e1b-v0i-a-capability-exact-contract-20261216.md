@@ -296,3 +296,171 @@ function Complete-AFixtures([object]$Prefix) {
 Required integration edits before freeze: in section 12 runner replace direct Classify-A call with Invoke-AClassification -Inject $false; unexpected X on normal cases is campaign GAP (not fixture mismatch or expected X), stop immediately and retain actual attempted count. In receipt builder COMPLETE/EXPECTED branch call Test-ASuccessGate using actual interruption and readiness state, require AllowSuccess true before constructing success; do not use literal false as evidence of no interruption. A16 exercises refusal decision only, not actual receipt emission or asynchronous interruption. Capture prefix from runner directly in same trusted scope, call Complete-AFixtures only on valid incomplete prefix; no caller-provided prefix or retry. Catch unexpected exceptions outside synthetic seam as GAP, never output error object/message/stack; strict terminating-error and inherited scope behavior still needs review. A14 catch currently maps all caught exceptions to X; integration must ensure injected exception is the expected type/message locally without emitting it, and unexpected failures in A14 are GAP, not false success. This is an explicit remaining source defect to resolve before freeze.
 
 Candidate terminal mapping: confirmed mismatch/contract violation STOP/1; missing evidence, unexpected exception, unavailable encoding or interruption GAP/2 unless confirmed violation; complete producer expected/0 only after actual all-16 results, validated finite body, local cleanup and required preflight. No fallback success or repeated emission. Independent receiver must still verify actual exit, terminal cleanup, delivery and elapsed. No native byte emission code yet: exact launcher/capture and failure behavior unbound. All 16 slots now have source candidates, not a complete integrated executable; no syntax/runtime test, no new admission, no policy or budget change. Strict section 5 unchanged.
+
+## 14. Consolidated authoritative pure Producer candidate (2026-12-17)
+
+PAPER ONLY / DO NOT RUN. This single source block supersedes source fragments in sections 11–13, not the normative sections 1–10 or strict receipt gate. No external prefix injection; actual observed vector only. A14 requires injected object identity, exact type and message locally; any wrapper or unexpected exception fails closed to G, not X. PowerShell exception wrapping behavior is untested and may prevent A14 success; do not relax identity on failure. Normal classification G stops with UNKNOWN. A16 and receipt builder share success gate; default interruption/readiness deny success. No claim of asynchronous cancellation detection. The source defines functions only, no invocation, external bindings, native emission or exit. Caller must establish trusted actual state, terminating-error handling and counters, never supply guessed readiness or cleanup. Unexpected outer errors must map to GAP without raw output. No parser/runtime validation.
+
+~~~powershell
+function Classify-A([object]$Value) {
+    if ($null -eq $Value) { return [pscustomobject]@{Code='N';Literal=$null} }
+    if ($Value -isnot [string]) { return [pscustomobject]@{Code='I';Literal=$null} }
+    if ($Value.Length -eq 0 -or $Value.Length -gt 1024) {
+        return [pscustomobject]@{Code='I';Literal=$null}
+    }
+    foreach ($literal in @(
+        'C:\Program Files\Windows Kits\10',
+        'C:\Program Files\Windows Kits\10\',
+        'C:\Program Files (x86)\Windows Kits\10',
+        'C:\Program Files (x86)\Windows Kits\10\'
+    )) {
+        if ([string]::Equals($Value,$literal,[StringComparison]::Ordinal)) {
+            return [pscustomobject]@{Code='A';Literal=$Value}
+        }
+    }
+    return [pscustomobject]@{Code='W';Literal=$null}
+}
+
+function Encode-A([string]$Body) {
+    $encoding = [System.Text.UTF8Encoding]::new($false,$true)
+    if ($encoding.GetByteCount($Body) -gt 3072) {
+        return [pscustomobject]@{Code='O';Bytes=$null}
+    }
+    if ($Body -cmatch '[^\x20-\x7E\n]' -or
+        -not $Body.EndsWith([string][char]10,[StringComparison]::Ordinal) -or
+        [regex]::Matches($Body,'\n').Count -ne 6 -or
+        $Body.Contains(([string][char]10)+([string][char]10))) {
+        return [pscustomobject]@{Code='I';Bytes=$null}
+    }
+    return [pscustomobject]@{Code='A';Bytes=$encoding.GetBytes($Body)}
+}
+
+function Invoke-AClassification([object]$Value,[bool]$Inject=$false) {
+    $injected = $null
+    try {
+        if ($Inject) {
+            $injected = [System.InvalidOperationException]::new('SYNTH_REJECT_EXCEPTION_14')
+            throw $injected
+        }
+        return (Classify-A -Value $Value)
+    } catch {
+        if ($Inject -and $null -ne $injected -and
+            [object]::ReferenceEquals($_.Exception,$injected) -and
+            $_.Exception.GetType() -eq [System.InvalidOperationException] -and
+            $_.Exception.Message -ceq 'SYNTH_REJECT_EXCEPTION_14') {
+            return [pscustomobject]@{Code='X';Literal=$null}
+        }
+        return [pscustomobject]@{Code='G';Literal=$null}
+    }
+}
+
+function Test-ASuccessGate([bool]$Interrupted,[bool]$Ready) {
+    if ($Interrupted -or -not $Ready) {
+        return [pscustomobject]@{Code='G';AllowSuccess=$false}
+    }
+    return [pscustomobject]@{Code='A';AllowSuccess=$true}
+}
+
+function Invoke-AFixtures {
+    $inputs = [object[]]::new(13)
+    $inputs[0] = 'C:\Program Files\Windows Kits\10'
+    $inputs[1] = 'C:\Program Files\Windows Kits\10\'
+    $inputs[2] = 'C:\Program Files (x86)\Windows Kits\10'
+    $inputs[3] = 'C:\Program Files (x86)\Windows Kits\10\'
+    $inputs[4] = 'c:\Program Files\Windows Kits\10'
+    $inputs[5] = 'D:\Program Files\Windows Kits\10'
+    $inputs[6] = 'C:\Users\SYNTH_ONLY\Windows Kits\10'
+    $inputs[7] = '\\SYNTH_ONLY\Share\Windows Kits\10'
+    $inputs[8] = 'C:\Program Files\Windows Kits\10\extra'
+    $inputs[9] = ''
+    $inputs[10] = 'X' * 1025
+    $inputs[11] = $null
+    $inputs[12] = [int]7
+    $expected = 'AAAAWWWWWIINIXOG'
+    $observed = ''
+    $attempted = 0
+    for ($i=0; $i -lt 13; $i++) {
+        $attempted++
+        $result = Invoke-AClassification -Value $inputs[$i] -Inject $false
+        $code = $result.Code
+        if ($code -ceq 'G') { return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='UNKNOWN'} }
+        if ($code -cnotmatch '\A[AWIN]\z') {
+            return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+        }
+        $observed += $code
+        if ($code -cne [string]$expected[$i] -or
+            ($code -ceq 'A' -and -not [string]::Equals($result.Literal,$inputs[$i],[StringComparison]::Ordinal)) -or
+            ($code -cne 'A' -and $null -ne $result.Literal)) {
+            return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+        }
+    }
+    $attempted++
+    $r = Invoke-AClassification -Value $null -Inject $true
+    if ($r.Code -ceq 'G') {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='UNKNOWN'}
+    }
+    if ($r.Code -cne 'X' -or $null -ne $r.Literal) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $attempted++
+    $r = Encode-A -Body ('X' * 3073)
+    if ($r.Code -cne 'O' -or $null -ne $r.Bytes) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $attempted++
+    $r = Test-ASuccessGate -Interrupted $true -Ready $true
+    if ($r.Code -cne 'G' -or $r.AllowSuccess -ne $false) {
+        return [pscustomobject]@{Vector=$observed;Count=$attempted;Match='FAIL'}
+    }
+    $observed += $r.Code
+    $match = 'FAIL'
+    if ($observed -ceq $expected) { $match = 'PASS' }
+    return [pscustomobject]@{Vector=$observed;Count=$attempted;Match=$match}
+}
+
+function New-AReceiptCandidate(
+    [string]$Attempt, [string]$Context, [string]$Repo,
+    [string]$Token, [string]$Vector, [string]$Match,
+    [int]$GitCount, [int]$ChildCount, [int]$FixtureCount,
+    [string]$Cleanup, [string]$Producer, [string]$Result,
+    [string]$Reason, [bool]$Interrupted=$true, [bool]$Ready=$false
+) {
+    if ($Attempt -cnotmatch '\A[0-9A-F]{16}\z' -or
+        $Vector -cnotmatch '\A[AWINXOG]{0,16}\z' -or
+        $GitCount -lt 0 -or $GitCount -gt 5 -or
+        $ChildCount -lt 0 -or $ChildCount -gt 1 -or
+        $FixtureCount -lt 0 -or $FixtureCount -gt 16 -or
+        $Vector.Length -gt $FixtureCount) { return $null }
+    foreach ($status in @($Context,$Repo,$Token,$Match,$Cleanup)) {
+        if ($status -cnotmatch '\A(PASS|FAIL|UNKNOWN)\z') { return $null }
+    }
+    if ($Producer -cnotmatch '\A(COMPLETE|STOP|GAP)\z' -or
+        $Result -cnotmatch '\A(EXPECTED|STOP|GAP)\z' -or
+        $Reason -cnotmatch '\A(NONE|PRECHECK|MISMATCH|EXCEPTION|ENCODING|INCOMPLETE)\z') {
+        return $null
+    }
+    if ($Producer -ceq 'COMPLETE' -or $Result -ceq 'EXPECTED') {
+        $gate = Test-ASuccessGate -Interrupted $Interrupted -Ready $Ready
+        if (-not $gate.AllowSuccess) { return $null }
+        if ($Producer -cne 'COMPLETE' -or $Result -cne 'EXPECTED' -or
+            $Reason -cne 'NONE' -or $Vector -cne 'AAAAWWWWWIINIXOG' -or
+            $FixtureCount -ne 16 -or $ChildCount -ne 1 -or $GitCount -ne 5 -or
+            $Context -cne 'PASS' -or $Repo -cne 'PASS' -or
+            $Token -cne 'PASS' -or $Match -cne 'PASS' -or
+            $Cleanup -cne 'PASS') { return $null }
+    } elseif ($Producer -cne $Result -or $Reason -ceq 'NONE') { return $null }
+    $rows = @(
+        "RECIPE=ACAP1;ATTEMPT=$Attempt"
+        "CONTEXT=$Context;REPO=$Repo;TOKEN=$Token"
+        "FIXTURES=$Vector;MATCH=$Match"
+        "COUNTS=GIT=$GitCount,CHILD=$ChildCount,FIXTURE=$FixtureCount;REG=0;ROOT=0;FILES=0;HASH=0"
+        "CLEANUP=$Cleanup;PRODUCER=$Producer"
+        "RESULT=$Result;REASON=$Reason"
+    )
+    return (Encode-A -Body (($rows -join [char]10)+[char]10))
+}
+~~~
+
+Remaining blockers: exact integrated entrypoint, actual parent/session/token, bounded Git capture/config/traversal, native byte emission and exit propagation, independent receiver/cleanup and clock. A14 identity discrimination is a source-level candidate correction, not verified runtime closure. No complete executable or Prompt freeze; no new host read, launch, admission, policy or budget. A/B NOT_ADMITTED; T2 NOT APPROVED; strict section 5 retained.
