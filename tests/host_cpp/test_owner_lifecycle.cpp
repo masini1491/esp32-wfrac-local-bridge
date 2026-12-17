@@ -9,13 +9,13 @@ void check(bool ok) { if (!ok) throw std::runtime_error("lifecycle assertion"); 
 using Test = std::pair<const char*, void(*)()>;
 const Test tests[] = {
   {"O1 ordered lifecycle", [] {
-    OwnerLifecycle o; check(o.state == Life::active && o.terminal());
-    check(o.state == Life::terminal_decided && o.begin_stop(0));
-    check(o.state == Life::stopping && o.observe_close(CloseObservation::acknowledged));
-    check(o.state == Life::quiescent && o.release() && o.state == Life::released);
+    OwnerLifecycle o; check(o.state() == Life::active && o.terminal());
+    check(o.state() == Life::terminal_decided && o.begin_stop(0));
+    check(o.state() == Life::stopping && o.observe_close(CloseObservation::acknowledged));
+    check(o.state() == Life::quiescent && o.release() && o.state() == Life::released);
   }},
   {"O2 duplicate terminal", [] {
-    OwnerLifecycle o; check(o.terminal() && !o.terminal() && o.state == Life::terminal_decided);
+    OwnerLifecycle o; check(o.terminal() && !o.terminal() && o.state() == Life::terminal_decided);
   }},
   {"O3 callbacks after terminal", [] {
     OwnerLifecycle o; check(o.callback_allowed() && o.terminal() && !o.callback_allowed());
@@ -23,10 +23,12 @@ const Test tests[] = {
   }},
   {"O4 inflight blocks close and release", [] {
     OwnerLifecycle o; check(o.terminal() && !o.begin_stop(1));
-    check(o.state == Life::stopping && !o.release() && !o.may_start_next());
+    check(o.state() == Life::stopping && !o.observe_close(CloseObservation::acknowledged));
+    check(!o.release() && !o.may_start_next());
   }},
   {"O5 drained callback permits close", [] {
     OwnerLifecycle o; check(o.terminal() && !o.begin_stop(1));
+    check(!o.observe_close(CloseObservation::acknowledged) && !o.release() && !o.may_start_next());
     check(o.begin_stop(0) && o.observe_close(CloseObservation::acknowledged) && o.release());
   }},
   {"O6 failed close quarantines", [] {
@@ -41,11 +43,16 @@ const Test tests[] = {
     for (auto close : {CloseObservation::failed, CloseObservation::unknown}) {
       OwnerLifecycle o; check(o.terminal() && o.begin_stop(0) && !o.observe_close(close));
       check(!o.begin_stop(0) && !o.observe_close(CloseObservation::acknowledged));
+      check(!o.release() && !o.may_start_next());
     }
   }},
   {"O9 early and double release", [] {
-    OwnerLifecycle o; check(!o.release() && o.terminal() && !o.release() && o.begin_stop(0));
-    check(o.observe_close(CloseObservation::acknowledged) && o.release() && !o.release());
+    OwnerLifecycle o; check(!o.observe_close(CloseObservation::acknowledged));
+    check(!o.release() && o.terminal() && !o.release());
+    check(!o.observe_close(CloseObservation::acknowledged) && o.begin_stop(0));
+    check(!o.begin_stop(0) && !o.release());
+    check(o.observe_close(CloseObservation::acknowledged) && !o.observe_close(CloseObservation::acknowledged));
+    check(o.release() && !o.release() && !o.observe_close(CloseObservation::acknowledged));
   }},
   {"O10 next attempt only after release", [] {
     OwnerLifecycle o; check(!o.may_start_next() && o.terminal() && !o.may_start_next());

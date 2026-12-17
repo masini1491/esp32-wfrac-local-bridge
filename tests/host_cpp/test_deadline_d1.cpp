@@ -468,7 +468,7 @@ void contract_tests() {
     require(r.body_size == 0 && r.http_status == 0, "no early publish");
     a.finish(true);
     require(a.error == Error::none && r.http_status == 429 && r.body_size == 3 &&
-            a.owner.state == Life::released, "complete non-2xx transport success");
+            a.owner.state() == Life::released, "complete non-2xx transport success");
   });
   add("L2/truncated response clears sentinel and partial body", [] {
     Response r{999, 999}; Attempt a(r); a.receive("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc");
@@ -562,12 +562,12 @@ void contract_tests() {
   });
   add("L3/timeout cleanup overrun counterexample, safe return not hard deadline", [] {
     Response r; Attempt a(r, 10); a.phase(10, "write"); a.finish(false, 25);
-    require(a.error == Error::timeout && a.clock.now == 35 && a.owner.state == Life::released &&
+    require(a.error == Error::timeout && a.clock.now == 35 && a.owner.state() == Life::released &&
             r.body_size == 0, "safe cleanup exceeds I/O budget");
   });
   add("L3/complete-before-deadline cleanup later, report separate clocks", [] {
     Response r; Attempt a(r, 10); a.receive(cl(), 2); a.finish(true, 25);
-    require(a.error == Error::none && a.clock.now == 27 && a.owner.state == Life::released &&
+    require(a.error == Error::none && a.clock.now == 27 && a.owner.state() == Life::released &&
             r.body_size == 3, "L1 completion differs from caller return/cleanup time");
   });
 }
