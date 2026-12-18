@@ -54,6 +54,8 @@ def main():
                      "components/wfrac_transport/include/wfrac_transport/owner_lifecycle.hpp", "tests/host_cpp/test_owner_lifecycle.cpp",
                      "components/wfrac_transport/include/wfrac_transport/attempt_coordinator.hpp", "tests/host_cpp/test_attempt_coordinator.cpp",
                      "components/wfrac_transport/src/attempt_coordinator.cpp",
+                     "components/wfrac_transport_espidf/src/backend_cleanup_evidence.hpp",
+                     "tests/host_cpp/test_backend_cleanup_evidence.cpp",
                      "components/wfrac_transport/src/scheme_policy.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
@@ -95,6 +97,13 @@ def main():
              str(attempt_object), str(transport / "src/scheme_policy.cpp"),
              "-o", str(coordinator_exe)], root)
         run([str(coordinator_exe)], root)
+        cleanup_exe = build / ("backend-cleanup.exe" if os.name == "nt" else "backend-cleanup")
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             "-I", str(transport / "include"),
+             "-I", str(root / "components/wfrac_transport_espidf/src"),
+             str(root / "tests/host_cpp/test_backend_cleanup_evidence.cpp"),
+             str(attempt_object), "-o", str(cleanup_exe)], root)
+        run([str(cleanup_exe)], root)
         for name, identity in PARSER_BLOBS.items():
             if args.sdk:
                 data = (args.sdk / "components" / "http_parser" / name).read_bytes()
