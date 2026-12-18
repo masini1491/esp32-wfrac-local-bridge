@@ -17,6 +17,7 @@
 #include "wfrac_persistence_espidf/nvs_persistence.hpp"
 #include "wfrac_protocol/aircon_state.hpp"
 #include "wfrac_protocol/operation_data.hpp"
+#include "private_attempt_storage.hpp"
 
 using wfrac_transport::TransportError;
 using wfrac_transport_espidf::EspHttpFailureEvidence;
@@ -106,6 +107,29 @@ wfrac_persistence::PersistenceError persistence_link_smoke() {
 }
 
 extern "C" void app_main(void) {}
+
+// These types and the witness are retained for link inspection only.
+// There is no startup path or global owner that invokes them.
+struct SmokeHandoffClock {
+  std::int64_t sample = 0;
+  __attribute__((noinline)) std::int64_t operator()() noexcept { return sample++; }
+};
+struct SmokeHandoffBackend {
+  __attribute__((noinline)) int operator()(int timeout) noexcept { return timeout; }
+};
+
+extern "C" __attribute__((noinline)) int wfrac_synchronous_handoff_link_witness() {
+  using Slot = wfrac_transport::espidf::PrivateAttemptStorage<16>;
+  Slot slot;
+  SmokeHandoffClock clock;
+  SmokeHandoffBackend backend;
+  const auto token = slot.start(16, 0, 10);
+  if (!token) return -1;
+  // The volatile member pointer retains the actual template specialization.
+  auto volatile operation = &Slot::synchronous_operation<SmokeHandoffClock, SmokeHandoffBackend>;
+  const auto result = (slot.*operation)(*token, clock, backend);
+  return result.value_or(-1);
+}
 
 namespace {
 
