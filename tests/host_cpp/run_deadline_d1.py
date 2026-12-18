@@ -58,6 +58,7 @@ def main():
                      "tests/host_cpp/test_backend_cleanup_evidence.cpp",
                      "components/wfrac_transport_espidf/src/private_attempt_storage.hpp",
                      "tests/host_cpp/test_private_attempt_storage.cpp",
+                     "tests/host_cpp/test_backend_deadline.cpp",
                      "components/wfrac_transport/src/scheme_policy.cpp",
                      "tests/host_cpp/run_deadline_d1.py"):
         content = (root / relative).read_bytes().replace(b"\r\n", b"\n")
@@ -113,6 +114,13 @@ def main():
              str(root / "tests/host_cpp/test_private_attempt_storage.cpp"),
              str(attempt_object), "-o", str(storage_exe)], root)
         run([str(storage_exe)], root)
+        deadline_exe = build / ("backend-deadline.exe" if os.name == "nt" else "backend-deadline")
+        run([args.cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
+             "-I", str(transport / "include"),
+             "-I", str(root / "components/wfrac_transport_espidf/src"),
+             str(root / "tests/host_cpp/test_backend_deadline.cpp"),
+             str(attempt_object), "-o", str(deadline_exe)], root)
+        run([str(deadline_exe)], root)
         for name, identity in PARSER_BLOBS.items():
             if args.sdk:
                 data = (args.sdk / "components" / "http_parser" / name).read_bytes()

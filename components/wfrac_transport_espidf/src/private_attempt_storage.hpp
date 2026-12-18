@@ -60,7 +60,7 @@ public:
   }
 
   bool collect(Token token, ByteView bytes) {
-    if (!matches(token) || !attempt_->owner.callback_allowed() ||
+    if (!matches(token) || attempt_->operation_in_progress || !attempt_->owner.callback_allowed() ||
         collection_error_ != TransportError::none) return false;
     if (bytes.size && !bytes.data) {
       collection_error_ = TransportError::io_failure;
@@ -77,10 +77,28 @@ public:
 
   bool complete(Token token, std::int64_t now, TransportError error,
                 int status, bool established) {
-    if (!matches(token) || !attempt_->coordinator.checkpoint(now)) return false;
+    if (!matches(token) || attempt_->operation_in_progress || !attempt_->coordinator.checkpoint(now)) return false;
     if (error == TransportError::none && collection_error_ != TransportError::none)
       error = collection_error_;
     return attempt_->coordinator.decide(error, {status, written_}, established);
+  }
+
+  // Caller supplies samples from the same monotonic clock. Results must be
+  // accepted only after end_operation succeeds with a fresh post-call sample.
+  std::optional<int> begin_operation(Token token, std::int64_t now) {
+    if (!matches(token) || attempt_->operation_in_progress || attempt_->result.decided())
+      return std::nullopt;
+    if (!attempt_->coordinator.checkpoint(now)) return std::nullopt;
+    const auto timeout = attempt_->budget.wait_timeout(now);
+    if (!timeout) return std::nullopt;
+    attempt_->operation_in_progress = true;
+    return timeout;
+  }
+  bool end_operation(Token token, std::int64_t now) {
+    if (!matches(token) || !attempt_->operation_in_progress || attempt_->result.decided())
+      return false;
+    attempt_->operation_in_progress = false;
+    return attempt_->coordinator.checkpoint(now);
   }
 
   std::optional<CleanupEvidence> cleanup_evidence(Token token) const {
@@ -89,7 +107,8 @@ public:
   }
   bool begin_cleanup(Token token, const CleanupEvidence& evidence) {
     return matches_evidence(token, evidence) && attempt_->coordinator.begin_cleanup(
-        evidence.backend_.callback_pending || evidence.backend_.callback_in_flight ? 1U : 0U);
+        evidence.backend_.callback_pending || evidence.backend_.callback_in_flight ||
+        attempt_->operation_in_progress ? 1U : 0U);
   }
   bool observe_close(Token token, const CleanupEvidence& evidence) {
     if (!matches_evidence(token, evidence)) return false;
@@ -135,6 +154,7 @@ private:
     OwnerLifecycle owner;
     TerminalResult result;
     AttemptCoordinator coordinator;
+    bool operation_in_progress = false;
     Attempt(std::int64_t now, std::int64_t duration)
         : budget(now, duration), coordinator(budget, owner, result) {}
   };
