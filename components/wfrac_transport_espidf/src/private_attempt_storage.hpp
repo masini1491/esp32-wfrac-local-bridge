@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <type_traits>
 
 #include "backend_cleanup_evidence.hpp"
 #include "wfrac_transport/attempt_coordinator.hpp"
@@ -99,6 +100,21 @@ public:
       return false;
     attempt_->operation_in_progress = false;
     return attempt_->coordinator.checkpoint(now);
+  }
+
+  // Clock and backend are synchronous, non-reentrant and non-throwing.
+  // The returned value is unavailable until the fresh post-call checkpoint.
+  template <typename Clock, typename Backend>
+  auto synchronous_operation(Token token, Clock& clock, Backend& backend)
+      -> std::optional<decltype(backend(1))> {
+    static_assert(noexcept(clock()) && noexcept(backend(1)),
+                  "synchronous clock and backend must not throw");
+    const auto timeout = begin_operation(token, clock());
+    if (!timeout) return std::nullopt;
+    auto value = backend(*timeout);
+    const auto after = clock();
+    if (!end_operation(token, after)) return std::nullopt;
+    return value;
   }
 
   std::optional<CleanupEvidence> cleanup_evidence(Token token) const {

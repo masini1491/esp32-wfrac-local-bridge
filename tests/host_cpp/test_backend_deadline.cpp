@@ -3,6 +3,7 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace wfrac_transport;
@@ -40,7 +41,55 @@ struct Fixture {
   }
 };
 using Test = std::pair<const char*, void(*)()>;
+struct Script {
+  std::vector<int>& events;
+  const std::int64_t* samples;
+  unsigned next = 0;
+  std::int64_t operator()() noexcept { events.push_back(1); return samples[next++]; }
+};
+struct Backend {
+  std::vector<int>& events;
+  unsigned calls = 0;
+  int timeout = 0;
+  int operator()(int value) noexcept { events.push_back(2); ++calls; timeout=value; return 42; }
+};
 const Test tests[] = {
+  {"D01 synchronous ordering", [] {
+    Fixture f; std::vector<int> events; const std::int64_t samples[]={1,2};
+    Script clock{events,samples}; Backend backend{events};
+    auto value=f.slot.synchronous_operation(f.token,clock,backend);
+    check(value && *value==42 && backend.calls==1 && backend.timeout==9 && clock.next==2);
+    check((events==std::vector<int>{1,2,1})); f.untouched();
+    check(f.slot.complete(f.token,2,TransportError::none,200,true));
+  }},
+  {"D02 late result rejected", [] {
+    Fixture f; std::vector<int> events; const std::int64_t samples[]={1,10};
+    Script clock{events,samples}; Backend backend{events};
+    check(!f.slot.synchronous_operation(f.token,clock,backend));
+    check(backend.calls==1 && clock.next==2 && (events==std::vector<int>{1,2,1}));
+    f.refused(TransportError::timeout,0);
+  }},
+  {"D03 regressed post sample", [] {
+    Fixture f; std::vector<int> events; const std::int64_t samples[]={3,2};
+    Script clock{events,samples}; Backend backend{events};
+    check(!f.slot.synchronous_operation(f.token,clock,backend));
+    check(backend.calls==1 && clock.next==2); f.refused(TransportError::io_failure,0);
+  }},
+  {"D04 denied dispatch", [] {
+    Fixture f; std::vector<int> events; const std::int64_t samples[]={10};
+    Script clock{events,samples}; Backend backend{events};
+    check(!f.slot.synchronous_operation(f.token,clock,backend));
+    check(backend.calls==0 && clock.next==1 && (events==std::vector<int>{1}));
+    f.refused(TransportError::timeout,0);
+  }},
+  {"D05 sequential shared budget", [] {
+    Fixture f; std::vector<int> events; const std::int64_t samples[]={1,3,4,6};
+    Script clock{events,samples}; Backend backend{events};
+    check(f.slot.synchronous_operation(f.token,clock,backend)==42 && backend.timeout==9);
+    check(f.slot.synchronous_operation(f.token,clock,backend)==42 && backend.timeout==6);
+    check(backend.calls==2 && clock.next==4 && (events==std::vector<int>{1,2,1,1,2,1}));
+    f.untouched();
+  }},
   {"C01 positive timeout", [] {
     Fixture f; check(f.begin(0) == 10 && f.calls == 1 && f.slot.end_operation(f.token, 1));
     f.untouched();
