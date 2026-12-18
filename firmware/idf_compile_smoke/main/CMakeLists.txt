@@ -7,9 +7,13 @@ if(CMAKE_BUILD_EARLY_EXPANSION)
     return()
 endif()
 
+target_include_directories(${COMPONENT_LIB} PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../../../components/wfrac_transport_espidf/src")
+
 # Smoke target only. Require the witness even with section garbage collection.
 target_link_options(${COMPONENT_LIB} INTERFACE
-    "LINKER:--require-defined=wfrac_profiled_runtime_link_witness")
+    "LINKER:--require-defined=wfrac_profiled_runtime_link_witness"
+    "LINKER:--require-defined=wfrac_synchronous_handoff_link_witness")
 
 # The ELF target is created by project() after component registration. Run
 # this check in the top-level directory after that target exists.
@@ -21,6 +25,8 @@ if(NOT result EQUAL 0)
 endif()
 foreach(required IN ITEMS
     "wfrac_profiled_runtime_link_witness"
+    "wfrac_synchronous_handoff_link_witness"
+    "synchronous_operation<SmokeHandoffClock, SmokeHandoffBackend>"
     "wfrac_client::ProfiledDeviceBinding::initialize("
     "wfrac_client::RuntimeOrchestrator::initialize_profiled("
     "wfrac_client::RuntimeOrchestrator::enqueue("
