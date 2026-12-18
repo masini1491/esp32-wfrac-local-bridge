@@ -68,6 +68,11 @@ const Test tests[] = {
     check(!f.slot.synchronous_operation(f.token,clock,backend));
     check(backend.calls==1 && clock.next==2 && (events==std::vector<int>{1,2,1}));
     f.refused(TransportError::timeout,0);
+    f.release();
+    check(f.slot.result(f.token)->finalized() &&
+          f.slot.result(f.token)->error()==TransportError::timeout &&
+          !f.slot.publish(f.token,{f.caller.data(),4},f.response));
+    f.untouched();
   }},
   {"D03 regressed post sample", [] {
     Fixture f; std::vector<int> events; const std::int64_t samples[]={3,2};
