@@ -19,6 +19,27 @@ class PrivateAttemptStorage {
   static_assert(Capacity > 0 && MaxGeneration > 0);
 public:
   using Token = std::uint64_t;
+  // Bind the evidence before any backend observation is recorded. Copies
+  // retain their original slot and generation; there is no rebinding API.
+  class CleanupEvidence {
+  public:
+    bool record_close(BackendCloseResult result) { return backend_.record_close(result); }
+    void observe_retirement() { backend_.retirement_observed = true; }
+    void set_callbacks(bool pending, bool in_flight) {
+      backend_.callback_pending = pending;
+      backend_.callback_in_flight = in_flight;
+    }
+    std::optional<CloseObservation> observation() const { return backend_.observation(); }
+
+  private:
+    friend class PrivateAttemptStorage;
+    CleanupEvidence(const PrivateAttemptStorage* slot, Token generation)
+        : slot_(slot), generation_(generation) {}
+    const PrivateAttemptStorage* const slot_;
+    const Token generation_;
+    BackendCleanupEvidence backend_;
+  };
+
   PrivateAttemptStorage() = default;
   PrivateAttemptStorage(const PrivateAttemptStorage&) = delete;
   PrivateAttemptStorage& operator=(const PrivateAttemptStorage&) = delete;
@@ -62,13 +83,18 @@ public:
     return attempt_->coordinator.decide(error, {status, written_}, established);
   }
 
-  bool begin_cleanup(Token token, const BackendCleanupEvidence& evidence) {
-    return matches(token) && attempt_->coordinator.begin_cleanup(
-        evidence.callback_pending || evidence.callback_in_flight ? 1U : 0U);
+  std::optional<CleanupEvidence> cleanup_evidence(Token token) const {
+    if (!matches(token)) return std::nullopt;
+    return CleanupEvidence(this, token);
   }
-  bool observe_close(Token token, const BackendCleanupEvidence& evidence) {
+  bool begin_cleanup(Token token, const CleanupEvidence& evidence) {
+    return matches_evidence(token, evidence) && attempt_->coordinator.begin_cleanup(
+        evidence.backend_.callback_pending || evidence.backend_.callback_in_flight ? 1U : 0U);
+  }
+  bool observe_close(Token token, const CleanupEvidence& evidence) {
+    if (!matches_evidence(token, evidence)) return false;
     const auto observation = evidence.observation();
-    return matches(token) && observation && attempt_->coordinator.observe_close(*observation);
+    return observation && attempt_->coordinator.observe_close(*observation);
   }
   bool release(Token token) {
     return matches(token) && attempt_->coordinator.release();
@@ -113,6 +139,9 @@ private:
         : budget(now, duration), coordinator(budget, owner, result) {}
   };
   bool matches(Token token) const { return attempt_.has_value() && token == generation_; }
+  bool matches_evidence(Token token, const CleanupEvidence& evidence) const {
+    return matches(token) && evidence.slot_ == this && evidence.generation_ == token;
+  }
   std::optional<Attempt> attempt_;
   std::array<std::uint8_t, Capacity> bytes_{};
   Token generation_ = 0;

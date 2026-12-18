@@ -20,14 +20,15 @@ struct Fixture {
   Slot::Token token;
   Bytes caller = sentinel;
   TransportResponse response{999,999};
-  BackendCleanupEvidence evidence;
-  explicit Fixture(std::size_t cap = 4) : token(slot.start(cap, 0, 10).value()) {}
+  Slot::CleanupEvidence evidence;
+  explicit Fixture(std::size_t cap = 4) : token(slot.start(cap, 0, 10).value()),
+      evidence(slot.cleanup_evidence(token).value()) {}
   bool publish() { return slot.publish(token, {caller.data(),caller.size()}, response); }
   void complete(int status = 200) { check(slot.complete(token, 1, TransportError::none, status, true)); }
   void close(BackendCloseResult outcome = BackendCloseResult::succeeded) {
     check(slot.begin_cleanup(token, evidence));
     check(evidence.record_close(outcome));
-    evidence.retirement_observed = true;
+    evidence.observe_retirement();
     const auto observation = evidence.observation();
     check(observation.has_value());
     const bool ack = slot.observe_close(token, evidence);
@@ -83,7 +84,7 @@ const Test tests[] = {
     Fixture f; check(f.slot.collect(f.token,{payload.data(),4})); f.complete();
     check(!f.publish() && f.slot.begin_cleanup(f.token,f.evidence));
     check(f.evidence.record_close(BackendCloseResult::succeeded));
-    f.evidence.retirement_observed = true;
+    f.evidence.observe_retirement();
     check(f.slot.observe_close(f.token,f.evidence) && !f.publish()); f.untouched();
     check(f.slot.release(f.token) && !f.publish()); f.untouched();
     check(f.slot.finalize(f.token,Cleanup::acknowledged) && f.publish());
@@ -118,34 +119,60 @@ const Test tests[] = {
   }},
   {"B12 pending or inflight prevents reclamation", [] {
     for(bool pending : {false,true}) {
-      Fixture f; f.complete(); f.evidence.callback_pending = pending; f.evidence.callback_in_flight = !pending;
+      Fixture f; f.complete(); f.evidence.set_callbacks(pending, !pending);
       check(!f.slot.begin_cleanup(f.token,f.evidence) && !f.evidence.observation());
       check(f.slot.finalize(f.token,Cleanup::unknown) && f.slot.abandon(f.token));
       check(!f.slot.release(f.token) && !f.slot.start(4,0,10)); f.untouched();
-      f.evidence.callback_pending = f.evidence.callback_in_flight = false; f.close();
+      f.evidence.set_callbacks(false, false); f.close();
       check(f.slot.start(4,0,10).has_value());
     }
   }},
   {"B13 stale generation and exhaustion", [] {
     PrivateAttemptStorage<4,2> slot;
-    BackendCleanupEvidence evidence; check(evidence.record_close(BackendCloseResult::succeeded));
-    evidence.retirement_observed = true;
-    const auto retire = [&](auto token) {
-      check(slot.complete(token,1,TransportError::none,204,true) && slot.begin_cleanup(token,evidence));
-      check(slot.observe_close(token,evidence) && slot.release(token) && slot.finalize(token,Cleanup::acknowledged));
-      check(slot.abandon(token));
-    };
-    const auto first = slot.start(4,0,10).value(); retire(first);
+    const auto first = slot.start(4,0,10).value();
+    auto first_evidence = slot.cleanup_evidence(first).value();
+    check(slot.complete(first,1,TransportError::none,204,true) && slot.begin_cleanup(first,first_evidence));
+    check(first_evidence.record_close(BackendCloseResult::succeeded));
+    first_evidence.observe_retirement();
+    check(slot.observe_close(first,first_evidence) && slot.release(first) && slot.finalize(first,Cleanup::acknowledged));
+    check(slot.abandon(first));
     const auto second = slot.start(4,0,10).value(); check(first != second);
     check(!slot.collect(first,{payload.data(),4}) && !slot.complete(first,1,TransportError::none,200,true));
     check(!slot.release(first) && !slot.abandon(first) && !slot.result(first));
-    retire(second); check(!slot.start(4,0,10) && !slot.start(4,0,10));
+    check(!slot.cleanup_evidence(first));
+    Bytes caller = sentinel;
+    TransportResponse response{999,999};
+    const auto untouched = [&] {
+      check(caller == sentinel && response.http_status == 999 && response.body_size == 999);
+    };
+    auto second_evidence = slot.cleanup_evidence(second).value();
+    check(slot.collect(second,{payload.data(),4}) && slot.complete(second,1,TransportError::none,429,true));
+    check(!slot.begin_cleanup(second,first_evidence) && !slot.observe_close(second,first_evidence));
+    const auto copied_stale = first_evidence;
+    check(!slot.begin_cleanup(second,copied_stale) && !slot.observe_close(second,copied_stale));
+    check(!slot.release(second) && !slot.publish(second,{caller.data(),4},response)); untouched();
+    check(slot.begin_cleanup(second,second_evidence));
+    // The stale ACK uses the current token and arrives after valid admission.
+    check(!slot.observe_close(second,first_evidence) && !slot.release(second));
+    check(!slot.observe_close(second,copied_stale));
+    check(!slot.publish(second,{caller.data(),4},response)); untouched();
+    check(second_evidence.record_close(BackendCloseResult::succeeded));
+    second_evidence.observe_retirement();
+    check(slot.observe_close(second,second_evidence) && slot.release(second));
+    check(!slot.publish(second,{caller.data(),4},response)); untouched();
+    check(slot.finalize(second,Cleanup::acknowledged));
+    check(slot.publish(second,{caller.data(),4},response) && caller == payload &&
+          response.http_status == 429 && response.body_size == 4);
+    caller = sentinel; response = {999,999};
+    check(!slot.publish(second,{caller.data(),4},response)); untouched();
+    check(first == 1 && second == 2 && !slot.start(4,0,10) && !slot.start(4,0,10));
+    check(slot.result(second)->finalized() && slot.result(second)->error() == TransportError::none);
   }},
   {"B14 late retirement cannot republish", [] {
     Fixture f; check(f.slot.collect(f.token,{payload.data(),4})); f.complete();
-    f.evidence.callback_in_flight = true;
+    f.evidence.set_callbacks(false, true);
     check(!f.slot.begin_cleanup(f.token,f.evidence) && f.slot.finalize(f.token,Cleanup::unknown));
-    check(!f.publish()); f.untouched(); f.evidence.callback_in_flight = false; f.close();
+    check(!f.publish()); f.untouched(); f.evidence.set_callbacks(false, false); f.close();
     check(!f.publish() && !f.slot.result(f.token)->scheme_evidence() &&
           f.slot.result(f.token)->error() == TransportError::io_failure);
     f.untouched(); check(!f.slot.start(4,0,10) && f.slot.abandon(f.token));
