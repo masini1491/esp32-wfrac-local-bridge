@@ -2,7 +2,12 @@
 
 > Current Hot coordination only. Completed work is preserved in Git/PR history. Do not append historical closure narratives here.
 
-**Hot: EMPTY.** No next task admitted.
+## Sole Hot — P2-R-CI7-D1-R1 — helper late-success publication regression
+
+Admitted for the user-authorized one-file Host regression; executor: Codex. Planning baseline `860abdd2e0aa1efb1f2ac074b186bd2ac0579073`; shared Playbook `07cae5281021e27b62d4d5efc59d76e81e2367e7`. This is a supplemental witness, not reopening CI7-D1/D2 or admitting parent CI7-D, W1, or P2-B2-P1.
+
+- Exact candidate allowlist: `tests/host_cpp/test_backend_deadline.cpp` only. Extend existing D02 (do not duplicate it): make the real private synchronous helper call a fake backend once while budget remains; backend returns success at the deadline. Retain pre-cleanup rejection, timeout and unchanged caller/response sentinels. Drive the existing independently modeled successful close/retirement/release fixture and verify after finalization that the original timeout remains, publication returns false, and caller/response remain unchanged. Assert the cleanup gate really passed so a blocked release cannot make the negative test pass vacuously. Preserve C09 and all other tests.
+- Before push verify exact one-file scope and `git diff --check`; then create a same-repository Draft PR for existing automatic Linux Host CI. Required evidence: exact head/base/test-merge, raw D02 pass, 17/17 backend-deadline and 157/157 aggregate retained cases, and SDK scope result (compile/DNS/callback NOT_RUN for this Host-only path). No manual dispatch, workflow edits, Windows/WSL recovery, production mutation, runtime, merge, closure or next admission. Stop if scope, test witness, or required CI fails.
 
 Latest closure: CI7-D2, [PR #45](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/45), merged `adcc73c172ab7007f6a21b65ae9218dc6609c7ee`, [Main Host 50279233814](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/50279233814) 157/157 PASS. [PR SDK 50276606104](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/50276606104) 6/6 compile/link PASS on reviewed test merge `1227a9a2510cec569f31e70d733ce707933613b4` with no file differences from the merged revision. Final ELF witness and actual CI7-D1 helper specialization present on both C3 and C6. DNS/callback NOT_RUN. Scope: inert compile/link only; no adapter wiring, runtime timing or retirement evidence. CI7-D production wiring and W1 execution remain Cold / NOT_ADMITTED; P2-B2-P1 unchanged. Prior closure details remain in Git/PR history.
 
