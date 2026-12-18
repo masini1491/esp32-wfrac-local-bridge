@@ -2,11 +2,11 @@
 
 > **Current Hot coordination only.** Completed work is preserved in Git/PR history rather than retained as executable Hot tasks.
 
-**Hot: P2-R-CI7-A — Backend Cleanup Evidence Contract.** ADMITTED for coordination; implementation launch requires separate user authorization. Correctness/safety prerequisite for future adapter wiring: current SDK cleanup return can mask lower-layer close failure; actual runtime consequence remains UNPROVEN.
+**Hot: EMPTY.** No next task admitted.
 
-- Candidate scope: add `components/wfrac_transport_espidf/src/backend_cleanup_evidence.hpp`, add `tests/host_cpp/test_backend_cleanup_evidence.cpp`, modify `tests/host_cpp/run_deadline_d1.py` only. Private SDK-free evidence conversion to existing CloseObservation; no second owner/quarantine/release state machine, no production wiring.
-- Ten offline cases: A01 missing close UNKNOWN; A02 successful close without independent lifecycle evidence UNKNOWN; A03 first close failure FAILED; A04 cleanup success cannot mask failure; A05 later close success cannot overwrite first failure; A06 cleanup alone cannot ACK; A07 in-flight/pending callback cannot ACK; A08 destroy alone or contradictory evidence cannot ACK; A09 complete synthetic evidence through actual CI6 coordinator release gate; A10 FAILED/UNKNOWN block successful publication and late evidence cannot rewrite terminal result. A09/A10 use actual coordinator, not a substitute.
-- Candidate acceptance: strict C++17 Host runner with input hashes, 10 new plus 116 retained cases; portable 32 headers, 21 objects, six archives, 7/7 consumer members and negative control retained. Expected SDK selector compile 6/6, DNS/callback NOT_RUN; unused private header is not target integration evidence. Draft PR for independent review; no merge or adjacent admission. No production adapter/CMake/firmware/workflow/selector/D2 changes, SDK runtime, network, hardware or credential operations. Library readiness PRESERVED; Gate A PENDING/UNPROVEN; Gate B HOLD.
+### CI7-A closure evidence
+
+P2-R-CI7-A closed / accepted for private SDK-free backend cleanup evidence conversion and offline coordinator integration only (PR #41, candidate `3704baa2afc1aefc3bf9aaf54a468b4e5510d720`, test merge `38755177bec45268de1c1123a276f388096ea193`, merge `2aa41118539461dd0974eaebc1515ca757583327`, reviewed tree `baecad26224d17069cc27e69dbe7e6a4d209f46b`). Main Host CI 50193671010 / job 154797105866 PASS 25/25 steps, 126/126 cases (10 new, 116 retained), 32 headers, 21 objects, six archives, 7/7 consumer members and negative control. Candidate Host CI 50189059072 / job 154781339839 PASS; SDK CI 50189059206 compile regression 6/6 PASS, DNS/callback NOT_RUN. Identical reviewed tree; no separate main SDK run. A07 distinguishes unattempted close from attempted unknown; A10 preserves first failed/unknown close and finalized result. Private header Host-only; production wiring, SDK runtime, physical quiescence, actual callback lifetime and hard synchronous return remain UNPROVEN. Library readiness PRESERVED; Gate A PENDING/UNPROVEN; Gate B HOLD.
 
 ### CI6 closure evidence
 
