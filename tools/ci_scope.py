@@ -33,6 +33,7 @@ CI1_RECEIPT_PATHS = frozenset({
 # Routing reservation only; future W1 execution requires separate admission.
 W1_RESERVED_PATHS = frozenset({
     ".github/workflows/gatea-d2-ci-w1.yml",
+    ".github/workflows/gatea-d2-ci-w1-preflight.yml",
     "tests/espidf_http_client_w1/README.md",
     "tests/espidf_http_client_w1/CMakeLists.txt",
     "tests/espidf_http_client_w1/sdkconfig.defaults",
