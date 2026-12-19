@@ -40,6 +40,7 @@ W1_RESERVED_PATHS = frozenset({
     "tests/espidf_http_client_w1/main/CMakeLists.txt",
     "tests/espidf_http_client_w1/main/witness.c",
     "tests/espidf_http_client_w1/supervise.py",
+    "tests/espidf_http_client_w1/preflight_supervisor.py",
     "tests/espidf_http_client_w1/test_receipts.py",
     "tests/espidf_http_client_w1/subject-policy.json",
 })
