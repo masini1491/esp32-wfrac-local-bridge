@@ -32,9 +32,12 @@ jobs:
       - name: Verify identity and offline receipt schema
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          echo "W1 tested checkout: $(git rev-parse HEAD)"
-          git rev-parse HEAD^{tree}
+          # Checkout uses a temporary HOME; trust only this workspace for these reads.
+          workspace_git=(git -c "safe.directory=$GITHUB_WORKSPACE" -C "$GITHUB_WORKSPACE")
+          checkout_sha="$("${workspace_git[@]}" rev-parse --verify HEAD)"
+          test "$checkout_sha" = "$GITHUB_SHA"
+          echo "W1 tested checkout: $checkout_sha"
+          "${workspace_git[@]}" rev-parse --verify 'HEAD^{tree}'
           python -B tests/espidf_http_client_w1/test_receipts.py -v
           sha256sum .github/workflows/gatea-d2-ci-w1.yml tests/espidf_http_client_w1/{README.md,CMakeLists.txt,sdkconfig.defaults,test_receipts.py,main/CMakeLists.txt,main/witness.c}
       - name: Build and link pinned Linux fixture without execution
