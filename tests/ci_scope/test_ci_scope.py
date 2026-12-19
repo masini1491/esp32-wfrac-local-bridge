@@ -25,6 +25,7 @@ class SelectorTests(unittest.TestCase):
     W1_ROOT = "tests/espidf_http_client_w1/"
     W1_PATHS = (
         ".github/workflows/gatea-d2-ci-w1.yml",
+        ".github/workflows/gatea-d2-ci-w1-preflight.yml",
         *("tests/espidf_http_client_w1/" + path for path in ("README.md", "CMakeLists.txt", "sdkconfig.defaults",
                                     "main/CMakeLists.txt", "main/witness.c", "supervise.py",
                                     "test_receipts.py", "subject-policy.json")),
@@ -42,7 +43,8 @@ class SelectorTests(unittest.TestCase):
         on = dict.fromkeys(scope.SUITES, True)
         for path in (*[name + ".bak" for name in self.W1_PATHS],
                      self.W1_ROOT + "main/runtime.c", self.W1_ROOT + "extra.py",
-                     self.W1_ROOT.rstrip("/"), ".github/workflows/gatea-d2-ci-w1-extra.yml"):
+                     self.W1_ROOT.rstrip("/"), ".github/workflows/gatea-d2-ci-w1-extra.yml",
+                     ".github/workflows/gatea-d2-ci-w1-preflight-extra.yml"):
             with self.subTest(path=path):
                 self.assertEqual(scope.classify([path]), on)
                 self.assertEqual(scope.classify([*self.W1_PATHS, path]), on)
@@ -701,6 +703,63 @@ class RootlessProbeTests(unittest.TestCase):
             self.assertFalse(run["launched"])
             self.assertEqual(run["errno"], 13)
 
+
+
+class W1PreflightDraftTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).parents[2] / ".github/workflows/gatea-d2-ci-w1-preflight.yml"
+        cls.workflow = path.read_text(encoding="utf-8")
+        match = re.search(r"(?ms)^          W1_PREFLIGHT_DESIGN: \|\n(.*?)^        #", cls.workflow)
+        cls.design = json.loads(dedent(match.group(1)))
+
+    def test_manual_only_inert_shape(self):
+        self.assertIn("\non:\n  workflow_dispatch:\n\npermissions: {}\n", self.workflow)
+        self.assertIn("    if: ${{ false }}\n    runs-on: ubuntu-24.04\n", self.workflow)
+        self.assertEqual(re.findall(r"(?m)^  ([\w-]+):$", self.workflow),
+                         ["workflow_dispatch", "preflight"])
+        self.assertNotRegex(self.workflow, r"(?m)^\s*(uses|container|inputs):")
+        self.assertEqual(self.workflow.split("        run: |\n")[1],
+                         "          printf '%s\\n' 'PRE_EXEC_STOP: activation not admitted'\n          exit 1\n")
+        self.assertEqual(self.design["activation"], dict(status="NOT_ADMITTED", reviewed_main_sha=None,
+                         attempt_limit=1, trusted_trigger_required=True, run_attempt=1))
+
+    def test_pinned_image_and_policy(self):
+        image = self.design["image"]
+        self.assertEqual(image["reference"], "docker.io/library/busybox@sha256:47e8a8e752c64dd4f9135800f970f5a666ad53e2d3fea8e2fba8eea4ebe6fb1a")
+        self.assertEqual(image["config_digest"], "sha256:9b33facfe58c177d5196bb06716b5f753272a42b51f923e946122a56d4675fb2")
+        self.assertEqual(image["platform"], "linux/amd64")
+        policy = self.design["policy"]
+        self.assertGreater(policy["uid"], 0)
+        self.assertGreater(policy["gid"], 0)
+        for key in ("no_new_privileges", "read_only_rootfs"):
+            self.assertIs(policy[key], True)
+        for key in ("privileged", "host_namespace_sharing", "daemon_socket", "credential_injection",
+                    "network_capable_descriptors", "host_service_access"):
+            self.assertIs(policy[key], False)
+        self.assertEqual(policy["cap_drop"], ["ALL"])
+        self.assertEqual(policy["host_binds"], [])
+        self.assertEqual(policy["published_ports"], [])
+        self.assertEqual(policy["network_mode"], "none")
+        for key, expected in (("pids_max", 16), ("memory_max_bytes", 64 * 1024 * 1024),
+                              ("memory_swap_max_bytes", 0), ("cpu_max", "25000 100000"),
+                              ("stdout_max_bytes", 4096), ("stderr_max_bytes", 4096)):
+            self.assertEqual(policy[key], expected)
+
+    def test_fixed_fixtures_and_receipt_contract(self):
+        cases = self.design["cases"]
+        self.assertEqual(set(cases), {"P01", "P02"})
+        self.assertEqual(bytes.fromhex(cases["P01"]["stdout_hex"]), b"P01 stdout\n")
+        self.assertEqual(bytes.fromhex(cases["P01"]["stderr_hex"]), b"P01 stderr\n")
+        self.assertEqual(cases["P01"]["expected_exit"], 0)
+        self.assertEqual(cases["P02"]["deadline_ms"], 3000)
+        self.assertEqual(cases["P02"]["cleanup_deadline_after_termination_ms"], 5000)
+        self.assertIn("effective_cgroup_v2_limits", self.design["prelaunch_required"])
+        self.assertIn("same_cgroup_identity_and_independent_populated_0_observation", self.design["receipt_required"])
+        self.assertIn("engine_terminal_status_and_source", self.design["receipt_required"])
+        self.assertEqual(self.design["classification"], dict(missing_prelaunch="PRE_EXEC_STOP",
+                         missing_or_contradictory_postlaunch="EVIDENCE_GAP", overflow="EVIDENCE_GAP",
+                         observed_violation="FAIL", runner_enforceability="UNKNOWN", runtime="NOT_RUN"))
 
 
 class PassiveInventoryTests(unittest.TestCase):

@@ -1,0 +1,52 @@
+name: Gate A D2 W1 synthetic isolation preflight (Draft)
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  preflight:
+    # Activation requires a separately reviewed change binding the exact main SHA,
+    # trusted trigger and single-attempt authorization. No input can enable this Draft.
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Inert preflight design (PRE_EXEC_STOP)
+        shell: bash
+        env:
+          W1_PREFLIGHT_DESIGN: |
+            {
+              "activation": {"status": "NOT_ADMITTED", "reviewed_main_sha": null, "attempt_limit": 1, "trusted_trigger_required": true, "run_attempt": 1},
+              "image": {
+                "reference": "docker.io/library/busybox@sha256:47e8a8e752c64dd4f9135800f970f5a666ad53e2d3fea8e2fba8eea4ebe6fb1a",
+                "platform": "linux/amd64",
+                "config_digest": "sha256:9b33facfe58c177d5196bb06716b5f753272a42b51f923e946122a56d4675fb2",
+                "provenance": "https://github.com/docker-library/busybox/blob/8767d2837db77ae4e6a3444c3e4bf5c7f240b753/latest-1/musl/amd64/index.json"
+              },
+              "policy": {
+                "uid": 65534, "gid": 65534, "cap_drop": ["ALL"], "no_new_privileges": true,
+                "read_only_rootfs": true, "privileged": false, "host_namespace_sharing": false,
+                "host_binds": [], "published_ports": [], "network_mode": "none",
+                "daemon_socket": false, "credential_injection": false,
+                "network_capable_descriptors": false, "host_service_access": false,
+                "pids_max": 16, "memory_max_bytes": 67108864, "memory_swap_max_bytes": 0,
+                "cpu_max": "25000 100000", "stdout_max_bytes": 4096, "stderr_max_bytes": 4096
+              },
+              "cases": {
+                "P01": {"fixture": "printf 'P01 stdout\\n'; printf 'P01 stderr\\n' >&2; exit 0", "stdout_hex": "503031207374646f75740a", "stderr_hex": "503031207374646572720a", "expected_exit": 0, "deadline_ms": 3000},
+                "P02": {"fixture": "sleep 30 & wait", "deadline_ms": 3000, "cleanup_deadline_after_termination_ms": 5000, "expected": "external_timeout_then_complete_cleanup"}
+              },
+              "prelaunch_required": ["exact_reviewed_default_branch_commit", "trusted_trigger_and_separate_single_attempt_approval", "resolved_image_platform_and_config_digest", "reviewed_policy_digest", "effective_isolation_and_no_host_services", "effective_fd_environment_and_no_secrets", "effective_cgroup_v2_limits", "independent_watchdog_and_output_bounds"],
+              "receipt_required": ["exact_container_and_process_tree_identity", "policy_and_image_identity", "external_monotonic_start_end_and_elapsed", "original_stdout_bytes_length_sha256", "original_stderr_bytes_length_sha256", "output_overflow_status", "engine_terminal_status_and_source", "external_termination_request_time", "same_cgroup_identity_and_independent_populated_0_observation", "cleanup_elapsed_and_evidence_source"],
+              "classification": {"missing_prelaunch": "PRE_EXEC_STOP", "missing_or_contradictory_postlaunch": "EVIDENCE_GAP", "overflow": "EVIDENCE_GAP", "observed_violation": "FAIL", "runner_enforceability": "UNKNOWN", "runtime": "NOT_RUN"}
+            }
+        # Fixture strings are review data only. No shell evaluation or container
+        # operations exist here. A future implementation must independently verify
+        # effective policy, limits and custody before allowing either fixed case.
+        # Engine exit is not kernel wait status; removal/disappearance is not proof
+        # of cleanup. Require populated=0 on the same cgroup before removal.
+        run: |
+          printf '%s\n' 'PRE_EXEC_STOP: activation not admitted'
+          exit 1
