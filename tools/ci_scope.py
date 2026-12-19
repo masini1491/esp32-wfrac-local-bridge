@@ -30,6 +30,18 @@ CI1_RECEIPT_PATHS = frozenset({
     "tests/espidf_http_client_integration_gatea_d2/main/receipt_format.h",
     "tests/espidf_http_client_integration_gatea_d2/test_receipts.py",
 })
+# Routing reservation only; future W1 execution requires separate admission.
+W1_RESERVED_PATHS = frozenset({
+    ".github/workflows/gatea-d2-ci-w1.yml",
+    "tests/espidf_http_client_w1/README.md",
+    "tests/espidf_http_client_w1/CMakeLists.txt",
+    "tests/espidf_http_client_w1/sdkconfig.defaults",
+    "tests/espidf_http_client_w1/main/CMakeLists.txt",
+    "tests/espidf_http_client_w1/main/witness.c",
+    "tests/espidf_http_client_w1/supervise.py",
+    "tests/espidf_http_client_w1/test_receipts.py",
+    "tests/espidf_http_client_w1/subject-policy.json",
+})
 LOCAL_CI_FILES = {"tools/local_ci.py", "tools/local-ci.config.json", "tools/local-ci.sh",
                   "tools/bootstrap-local-ci.sh", "tools/bootstrap-local-ci.ps1"}
 HOST_REGRESSIONS = {
@@ -81,7 +93,7 @@ def classify(paths):
             selected["callback"] = True
         elif path.startswith(("components/", "firmware/", "tests/espidf_probe/")):
             selected["compile"] = True
-        elif (path in CI1_RECEIPT_PATHS or path in LOCAL_CI_FILES or
+        elif (path in CI1_RECEIPT_PATHS or path in W1_RESERVED_PATHS or path in LOCAL_CI_FILES or
               path in (*WORKFLOWS, PREFLIGHT_WORKFLOW, ROOTLESS_PROBE_WORKFLOW,
                       PASSIVE_INVENTORY_WORKFLOW,
                       "tools/ci_scope.py", "tools/validate_contracts.py",
