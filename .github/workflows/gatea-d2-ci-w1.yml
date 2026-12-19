@@ -1,0 +1,66 @@
+name: Gate A D2 W1 build-only candidate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/gatea-d2-ci-w1.yml'
+      - 'tests/espidf_http_client_w1/README.md'
+      - 'tests/espidf_http_client_w1/CMakeLists.txt'
+      - 'tests/espidf_http_client_w1/sdkconfig.defaults'
+      - 'tests/espidf_http_client_w1/main/CMakeLists.txt'
+      - 'tests/espidf_http_client_w1/main/witness.c'
+      - 'tests/espidf_http_client_w1/test_receipts.py'
+
+permissions:
+  contents: read
+
+jobs:
+  build-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: espressif/idf:v6.0.2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout exact PR test merge
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify identity and offline receipt schema
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "W1 tested checkout: $(git rev-parse HEAD)"
+          git rev-parse HEAD^{tree}
+          python -B tests/espidf_http_client_w1/test_receipts.py -v
+          sha256sum .github/workflows/gatea-d2-ci-w1.yml tests/espidf_http_client_w1/{README.md,CMakeLists.txt,sdkconfig.defaults,test_receipts.py,main/CMakeLists.txt,main/witness.c}
+      - name: Build and link pinned Linux fixture without execution
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          test "$(idf.py --version)" = 'ESP-IDF v6.0.2'
+          test "$(git -C "$IDF_PATH" rev-parse HEAD)" = '7101770dc6db2667b3c477cc31365dd1acd6db4e'
+          echo "W1 SDK: $(idf.py --version) $(git -C "$IDF_PATH" rev-parse HEAD)"
+          idf.py --preview -C tests/espidf_http_client_w1 -B "$GITHUB_WORKSPACE/build-w1" -D IDF_TARGET=linux build
+      - name: Inspect effective configuration and final link (no subject execution)
+        run: |
+          set -euo pipefail
+          for setting in CONFIG_IDF_TARGET_LINUX=y CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT=y CONFIG_ESP_HTTP_CLIENT_EVENT_POST_TIMEOUT=50 CONFIG_ESP_SYSTEM_EVENT_QUEUE_SIZE=32 CONFIG_FREERTOS_HZ=1000; do
+            grep -Fx "$setting" build-w1/sdkconfig
+          done
+          elf=build-w1/gatea_w1.elf
+          map=build-w1/gatea_w1.map
+          test -s "$elf" && test -s "$map"
+          sha256sum "$elf" "$map" build-w1/sdkconfig
+          readelf -h "$elf"
+          nm --defined-only "$elf" > build-w1/defined-symbols.txt
+          for symbol in app_main esp_http_client_perform esp_http_client_cleanup http_parser_execute esp_event_loop_create_default esp_event_post esp_event_post_to esp_event_loop_run __wrap_esp_event_post; do
+            grep -E " [Tt] ${symbol}$" build-w1/defined-symbols.txt
+          done
+          for object in witness.c.obj esp_http_client.c.obj http_parser.c.obj default_event_loop.c.obj esp_event.c.obj; do
+            grep -m 1 -F "$object" "$map"
+          done
+          echo 'W1 build/link only; W01-W05 runtime NOT_RUN'
