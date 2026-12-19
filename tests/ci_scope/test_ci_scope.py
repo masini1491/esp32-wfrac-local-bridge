@@ -28,7 +28,7 @@ class SelectorTests(unittest.TestCase):
         ".github/workflows/gatea-d2-ci-w1-preflight.yml",
         *("tests/espidf_http_client_w1/" + path for path in ("README.md", "CMakeLists.txt", "sdkconfig.defaults",
                                     "main/CMakeLists.txt", "main/witness.c", "supervise.py",
-                                    "test_receipts.py", "subject-policy.json")),
+                                    "test_receipts.py", "subject-policy.json", "preflight_supervisor.py")),
     )
 
     def test_w1_exact_reservation(self):

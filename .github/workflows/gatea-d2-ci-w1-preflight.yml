@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Inert preflight design (PRE_EXEC_STOP)
+      - name: Dormant preflight supervisor (PRE_EXEC_STOP)
         shell: bash
         env:
           W1_PREFLIGHT_DESIGN: |
@@ -42,9 +42,9 @@ jobs:
               "receipt_required": ["exact_container_and_process_tree_identity", "policy_and_image_identity", "external_monotonic_start_end_and_elapsed", "original_stdout_bytes_length_sha256", "original_stderr_bytes_length_sha256", "output_overflow_status", "engine_terminal_status_and_source", "external_termination_request_time", "same_cgroup_identity_and_independent_populated_0_observation", "cleanup_elapsed_and_evidence_source"],
               "classification": {"missing_prelaunch": "PRE_EXEC_STOP", "missing_or_contradictory_postlaunch": "EVIDENCE_GAP", "overflow": "EVIDENCE_GAP", "observed_violation": "FAIL", "runner_enforceability": "UNKNOWN", "runtime": "NOT_RUN"}
             }
-        # Fixture strings are review data only. No shell evaluation or container
-        # operations exist here. A future implementation must independently verify
-        # effective policy, limits and custody before allowing either fixed case.
+        # The reviewed implementation is tests/espidf_http_client_w1/preflight_supervisor.py.
+        # Exact trusted source materialization and activation require a separate
+        # review. The workflow deliberately has no checkout or invocation step.
         # Engine exit is not kernel wait status; removal/disappearance is not proof
         # of cleanup. Require populated=0 on the same cgroup before removal.
         run: |
