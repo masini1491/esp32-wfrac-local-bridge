@@ -277,6 +277,14 @@ static bool admit_b(witness_t *a, witness_t *b)
     return admit_next_generation(a);
 }
 
+static void w05_early_failure(const char *reason)
+{
+    printf("W1_RECEIPT {\"type\":\"verdict\",\"case\":\"W05\",\"result\":\"FAIL\"}\n");
+    printf("W1 FAIL W05: %s\n",reason);
+    fflush(stdout);
+    exit(EXIT_FAILURE);
+}
+
 typedef struct {
     unsigned a_producer_order, early_order, drain_order, retire_order, b_admit_order, b_request_order, b_publish_order;
     unsigned b_identity, b_early_requests, b_early_io, b_early_publish, b_early_sentinel;
@@ -368,16 +376,36 @@ static bool case_run(unsigned kind)
     perform_fixture(w);
     w->pending_before_fence=w->posts_queued-w->old_events;
     if (kind==W05) {
-        require(w->producer_done && w->client && w->pending_before_fence>0);
+        /* Establish the live A/pending-event premise without unsigned
+         * underflow. A missing premise is an evidence gap, not a gate test. */
+        require(w->producer_done && w->client && !w->retired &&
+                w->posts_queued>w->old_events && w->pending_before_fence>0);
         evidence.a_producer_order=++order;
-        w->early_blocked=w->pending_before_fence>0 && !can_retire(w) &&
-                         !admit_b(w,b) && w->generation==1;
+        bool generation_before=w->generation==1 && b->generation==2 && b->identity==2;
+        bool io_before=!b->client && !b->requests && !b->connects && !b->writes && !b->reads &&
+                       !b->denied && !b->closes && !b->destroys && !b->now;
+        bool publication_before=!b->published && !b->publish_count;
+        bool sentinel_before=untouched_b(b);
+        /* Exercise the actual admission gate exactly once. Do not let a
+         * preceding check short-circuit the negative control. */
+        bool early_admitted=admit_b(w,b);
+        if (early_admitted) w05_early_failure("B admitted while A events pending");
+        if (!generation_before || w->generation!=1 || b->generation!=2 || b->identity!=2)
+            w05_early_failure("generation changed before B admission");
+        if (!io_before || b->client || b->requests || b->connects || b->writes || b->reads ||
+            b->denied || b->closes || b->destroys || b->now)
+            w05_early_failure("B I/O or owner creation before admission");
+        if (!publication_before || b->published || b->publish_count)
+            w05_early_failure("B publication before admission");
+        if (!sentinel_before || !untouched_b(b))
+            w05_early_failure("B caller or response sentinel changed before admission");
+        if (can_retire(w)) w05_early_failure("A retirement permitted while events pending");
+        w->early_blocked=1;
         evidence.early_order=++order;
         evidence.b_early_requests=b->requests;
         evidence.b_early_io=b->connects+b->writes+b->reads+b->denied+b->now+b->closes;
         evidence.b_early_publish=b->publish_count;
         evidence.b_early_sentinel=untouched_b(b);
-        require(w->early_blocked && evidence.b_early_sentinel);
     }
     require(xSemaphoreGive(w->resume)==pdTRUE);
     require(esp_event_post(W1_CONTROL,FENCE,NULL,0,pdMS_TO_TICKS(1000))==ESP_OK);
