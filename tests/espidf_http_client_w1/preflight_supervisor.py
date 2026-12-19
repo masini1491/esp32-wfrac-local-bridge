@@ -9,7 +9,9 @@ import json
 import os
 from pathlib import Path
 import selectors
+import socket
 import subprocess
+import threading
 import time
 import unittest
 
@@ -138,6 +140,19 @@ class DockerBackend:
     def sleep_until(when):
         time.sleep(max(0, when - time.monotonic_ns()) / 1e9)
 
+    def wait_deadline(self, deadline, cancelled, ready):
+        ready.set()
+        while not cancelled.is_set():
+            remaining = deadline - self.now()
+            if remaining <= 0:
+                return True
+            cancelled.wait(remaining / 1e9)
+        return False
+
+    def wake_watchdog(self):
+        # The real waiter uses the cancellation Event directly.
+        pass
+
     def command(self, args, deadline):
         require_activation()
         if self.now() >= deadline:
@@ -225,11 +240,17 @@ class DockerBackend:
             raise EvidenceError("cgroup readback overflow")
         return raw.decode("ascii")
 
-    def release(self):
+    def release(self, deadline):
         require_activation()
-        self.capture.process.stdin.write(b"RELEASE\n")
-        self.capture.process.stdin.flush()
-        self.capture.process.stdin.close()
+        stream = self.capture.process.stdin
+        os.set_blocking(stream.fileno(), False)
+        if self.now() >= deadline:
+            raise EvidenceError("release deadline expired")
+        # The fixed gate message fits in one pipe write. Never block or retry
+        # a partial release, because its delivery state is then uncertain.
+        if os.write(stream.fileno(), b"RELEASE\n") != len(b"RELEASE\n"):
+            raise EvidenceError("partial gate release")
+        stream.close()
 
     def observe(self, deadline):
         require_activation()
@@ -249,9 +270,47 @@ class DockerBackend:
                 "stdout": bytes(self.capture.buffers["stdout"]), "stderr": bytes(self.capture.buffers["stderr"]),
                 "overflow": self.capture.overflow, "capture_complete": self.capture.complete}
 
-    def terminate(self, deadline):
+    def terminate(self, deadline, evidence):
+        """One host-only engine request; record send and reply independently.
+
+        The validated container ID is the only variable in this fixed local
+        request. A completed sendall is observed transport delivery, not proof
+        of engine acceptance. A partial/failed send remains unknown. No retry.
+        """
         require_activation()
-        self.command(("kill", "--signal=KILL", self.container), deadline)
+        if not self.container or len(self.container) != 64 or any(c not in "0123456789abcdef" for c in self.container):
+            raise EvidenceError("invalid termination target")
+        request = (f"POST /containers/{self.container}/kill?signal=KILL HTTP/1.1\r\n"
+                   "Host: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").encode("ascii")
+
+        def remaining():
+            seconds = (deadline - self.now()) / 1e9
+            if seconds <= 0:
+                raise EvidenceError("termination control deadline expired")
+            return seconds
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(remaining())
+            channel.connect("/var/run/docker.sock")
+            channel.settimeout(remaining())
+            evidence["send_started_ns"] = self.now()
+            channel.sendall(request)
+            evidence["request_sent_ns"] = self.now()
+            # Bound both bytes and total response time, including partial reads.
+            response = bytearray()
+            while b"\r\n\r\n" not in response:
+                channel.settimeout(remaining())
+                raw = channel.recv(min(1024, 8193 - len(response)))
+                if not raw or len(response) + len(raw) > 8192:
+                    raise EvidenceError("incomplete or oversized engine response")
+                response.extend(raw)
+            status = response.split(b"\r\n", 1)[0].split(b" ", 2)
+            if len(status) < 2 or status[0] not in (b"HTTP/1.0", b"HTTP/1.1") or len(status[1]) != 3 or not status[1].isdigit():
+                raise EvidenceError("invalid engine response status")
+            evidence["engine_response_ns"] = self.now()
+            evidence["engine_response_status"] = int(status[1])
+            if evidence["engine_response_status"] != 204:
+                raise EvidenceError("engine did not acknowledge termination")
 
     def finish_capture(self, deadline):
         require_activation()
@@ -277,6 +336,98 @@ class DockerBackend:
                 self.cgroup_fd = None
 
 
+class DeadlineWatchdog:
+    """Independent deadline owner and one-shot termination arbitration.
+
+    No lock is held over backend I/O. The main path may be blocked in release
+    or observe while this worker initiates termination. Receipt timestamps are
+    distinct from the local claim of the only termination attempt.
+    """
+
+    def __init__(self, backend):
+        self.backend = backend
+        self.lock = threading.Lock()
+        self.cancelled = threading.Event()
+        self.ready = threading.Event()
+        self.completed = threading.Event()
+        self.termination_done = threading.Event()
+        self.thread = None
+        self.deadline = None
+        self.first = None
+        self.termination = None
+        self.wake_ns = None
+        self.lateness_ns = None
+
+    def fail(self, result, reason):
+        with self.lock:
+            if self.first is None:
+                self.first = (result, reason)
+
+    def terminate_once(self, owner):
+        with self.lock:
+            if self.termination is not None:
+                return
+            claimed = self.backend.now()
+            self.termination = {"owner": owner, "claimed_ns": claimed}
+        # Keep the original cleanup budget even if transport delivery is late.
+        control_deadline = min(claimed, self.deadline if self.deadline is not None else claimed) + CLEANUP_NS
+        evidence = {}
+        try:
+            self.backend.terminate(control_deadline, evidence)
+        except (EvidenceError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            evidence["error"] = str(exc)
+            self.fail("EVIDENCE_GAP", "termination request or response incomplete")
+        finally:
+            with self.lock:
+                self.termination.update(evidence)
+            self.termination_done.set()
+
+    def arm(self, deadline):
+        self.deadline = deadline
+        self.thread = threading.Thread(target=self._watch, name="preflight-deadline", daemon=True)
+        self.thread.start()
+        if not self.ready.wait(1) or self.completed.is_set() or self.backend.now() >= deadline:
+            raise EvidenceError("independent watchdog not ready before release")
+
+    def _watch(self):
+        try:
+            if self.backend.wait_deadline(self.deadline, self.cancelled, self.ready):
+                self.wake_ns = self.backend.now()
+                self.lateness_ns = max(0, self.wake_ns - self.deadline)
+                if self.wake_ns < self.deadline:
+                    self.fail("EVIDENCE_GAP", "watchdog returned before deadline")
+                elif self.lateness_ns:
+                    # No approved scheduling tolerance exists. Retain the
+                    # measured lateness as a gap, still intervene once, and
+                    # never require send/reply timestamps to equal the deadline.
+                    self.fail("EVIDENCE_GAP", "watchdog woke after deadline")
+                self.terminate_once("watchdog")
+        except (EvidenceError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.fail("EVIDENCE_GAP", str(exc))
+            self.terminate_once("watchdog")
+        finally:
+            self.completed.set()
+
+    def stop(self):
+        self.cancelled.set()
+        self.backend.wake_watchdog()
+        if self.thread is not None:
+            self.thread.join(timeout=1)
+            if self.thread.is_alive():
+                self.fail("EVIDENCE_GAP", "watchdog did not retire")
+                return False
+        return True
+
+    def wait_for_termination(self):
+        # The request is already claimed or will be claimed by the deadline
+        # worker. Never reissue it. A bounded wait failure is missing evidence.
+        remaining = (self.deadline + CLEANUP_NS - self.backend.now()) / 1e9
+        if remaining <= 0 or not self.termination_done.wait(remaining):
+            self.fail("EVIDENCE_GAP", "termination observation deadline expired")
+            return False
+        return True
+
+
 def run_case(backend, case):
     """Shared host supervisor sequencing; real backend remains dormant.
 
@@ -289,12 +440,8 @@ def run_case(backend, case):
     identity = None
     released = False
     last = None
-    first = None
-
-    def fail(result, reason):
-        nonlocal first
-        if first is None:
-            first = (result, reason)
+    watchdog = DeadlineWatchdog(backend)
+    fail = watchdog.fail
 
     def sample(deadline):
         nonlocal last
@@ -319,9 +466,7 @@ def run_case(backend, case):
         return data
 
     def terminate_once():
-        if receipt["termination_ns"] is None:
-            receipt["termination_ns"] = backend.now()
-            backend.terminate(receipt["termination_ns"] + CLEANUP_NS)
+        watchdog.terminate_once("main")
 
     try:
         if case not in FIXTURES:
@@ -333,10 +478,12 @@ def run_case(backend, case):
             raise EvidenceError("prelaunch identity, limits or boundary evidence missing")
         receipt["start_ns"] = backend.now()
         deadline = receipt["start_ns"] + CASE_NS
+        receipt["deadline_ns"] = deadline
+        watchdog.arm(deadline)
         released = True
         # A failed release may have delivered bytes, so treat it as post-launch
         # uncertainty and retain the same single cleanup path.
-        backend.release()
+        backend.release(deadline)
         tree_live = False
         while backend.now() < deadline:
             data = sample(deadline)
@@ -344,20 +491,18 @@ def run_case(backend, case):
                 tree_live = True
                 receipt.setdefault("live_tree", {"identity": identity, "observed_ns": data["time_ns"],
                                                  "process_count": data["live_count"]})
-            if first or not data["engine_running"]:
+            if watchdog.first or not data["engine_running"]:
                 break
             backend.sleep_until(min(deadline, backend.now() + POLL_NS))
         if case == "P02":
             if not tree_live:
                 fail("EVIDENCE_GAP", "live process tree not independently observed")
-            if last is not None and not last["engine_running"]:
+            if (last is not None and not last["engine_running"]
+                    and (watchdog.termination is None or last["time_ns"] < deadline)):
                 fail("FAIL", "P02 exited before external deadline termination")
-            if not first:
+            if not watchdog.first:
                 backend.sleep_until(deadline)
-                terminate_once()
-                receipt["deadline_ns"] = deadline
-                if receipt["termination_ns"] != deadline:
-                    fail("EVIDENCE_GAP", "deadline termination not observed at boundary")
+                watchdog.wait_for_termination()
         elif last is None or last["engine_running"] or backend.now() >= deadline:
             fail("FAIL", "P01 deadline expired")
         elif last["engine_exit"] != 0:
@@ -376,10 +521,30 @@ def run_case(backend, case):
                 receipt["setup_cleanup"] = "EVIDENCE_GAP"
         if identity is not None:
             try:
-                if first and (last is None or last["engine_running"]):
+                if watchdog.first and (last is None or last["engine_running"]):
                     terminate_once()
-                cleanup_deadline = (receipt["termination_ns"] if receipt["termination_ns"] is not None
-                                    else backend.now()) + CLEANUP_NS
+                # Stop only after a validated exit or a termination claim. The
+                # worker remains armed while release/observe are stuck.
+                if watchdog.termination is not None and watchdog.deadline is not None:
+                    watchdog.wait_for_termination()
+                watchdog.stop()
+                termination = watchdog.termination
+                if termination is not None:
+                    receipt["termination"] = dict(termination)
+                    sent = termination.get("request_sent_ns")
+                    response = termination.get("engine_response_ns")
+                    receipt["termination_ns"] = sent
+                    cleanup_deadline = termination["claimed_ns"] + CLEANUP_NS
+                    if watchdog.deadline is not None:
+                        cleanup_deadline = min(cleanup_deadline, watchdog.deadline + CLEANUP_NS)
+                    if (type(sent) is not int or type(response) is not int
+                            or not termination["claimed_ns"] <= sent <= response <= cleanup_deadline
+                            or termination.get("engine_response_status") != 204):
+                        fail("EVIDENCE_GAP", "termination transport or engine response missing")
+                    else:
+                        cleanup_deadline = min(cleanup_deadline, sent + CLEANUP_NS)
+                else:
+                    cleanup_deadline = backend.now() + CLEANUP_NS
                 while backend.now() < cleanup_deadline:
                     data = sample(cleanup_deadline)
                     if (data["populated"] == 0 and data["live_count"] == 0 and not data["engine_running"]
@@ -393,6 +558,12 @@ def run_case(backend, case):
                     fail("EVIDENCE_GAP", "independent same-cgroup cleanup missing")
             except (EvidenceError, OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
                 fail("EVIDENCE_GAP", str(exc))
+        watchdog.stop()
+        receipt["watchdog_wake_ns"] = watchdog.wake_ns
+        receipt["watchdog_lateness_ns"] = watchdog.lateness_ns
+        if watchdog.termination is not None:
+            receipt["termination"] = dict(watchdog.termination)
+            receipt["termination_ns"] = watchdog.termination.get("request_sent_ns")
         try:
             backend.close_host_handles()
         except (EvidenceError, OSError, subprocess.SubprocessError) as exc:
@@ -404,15 +575,15 @@ def run_case(backend, case):
         receipt["overflow"] = receipt.get("overflow", False)
         receipt["capture_complete"] = last["capture_complete"] and not receipt["overflow"]
         receipt["engine_exit"] = last["engine_exit"] if not last["engine_running"] else None
-        if released and case == "P02" and not first and receipt["engine_exit"] != 137:
+        if released and case == "P02" and not watchdog.first and receipt["engine_exit"] != 137:
             fail("EVIDENCE_GAP", "unexpected engine status after termination")
-        if released and not first and (last["stdout"], last["stderr"]) != EXPECTED_OUTPUT[case]:
+        if released and not watchdog.first and (last["stdout"], last["stderr"]) != EXPECTED_OUTPUT[case]:
             fail("FAIL", "unexpected case output")
     receipt["end_ns"] = backend.now()
     if "start_ns" in receipt:
         receipt["elapsed_ns"] = receipt["end_ns"] - receipt["start_ns"]
     # Even matching evidence only yields a candidate receipt, never runtime PASS.
-    receipt["result"], receipt["reason"] = first or ("EVIDENCE_GAP", "activation and runner unverified")
+    receipt["result"], receipt["reason"] = watchdog.first or ("EVIDENCE_GAP", "activation and runner unverified")
     return receipt
 
 
@@ -438,12 +609,28 @@ class FakeBackend:
         self.calls = []
         self.released = False
         self.killed = False
+        self.condition = threading.Condition()
+        self.termination_event = threading.Event()
+        self.watchdog_waiting = threading.Event()
 
     def now(self):
         return self.clock
 
     def sleep_until(self, when):
-        self.clock = when
+        with self.condition:
+            self.clock = max(self.clock, when)
+            self.condition.notify_all()
+
+    def wait_deadline(self, deadline, cancelled, ready):
+        with self.condition:
+            self.watchdog_waiting.set()
+            ready.set()
+            self.condition.wait_for(lambda: self.clock >= deadline or cancelled.is_set(), timeout=2)
+            return not cancelled.is_set() and self.clock >= deadline
+
+    def wake_watchdog(self):
+        with self.condition:
+            self.condition.notify_all()
 
     def prepare(self, case, deadline):
         self.calls.append("prepare")
@@ -459,18 +646,40 @@ class FakeBackend:
             evidence["termination_available"] = False
         return self.identity, evidence
 
-    def release(self):
+    def release(self, deadline):
         self.calls.append("release")
+        if not self.watchdog_waiting.wait(1):
+            raise EvidenceError("fake watchdog did not enter wait")
         self.released = True
+        if self.fault == "blocked_release":
+            self.sleep_until(deadline)
+            if not self.termination_event.wait(1):
+                raise EvidenceError("blocked release did not observe termination")
+            raise EvidenceError("release blocked through deadline")
         if self.fault == "release":
             raise EvidenceError("release uncertain")
 
-    def terminate(self, deadline):
+    def terminate(self, deadline, evidence):
         self.calls.append("terminate")
+        evidence["send_started_ns"] = self.clock
+        if self.fault == "missing_send":
+            raise EvidenceError("send failed")
+        # Transport delivery may take time after the independent wake.
+        self.sleep_until(self.clock + 1000)
+        evidence["request_sent_ns"] = self.clock
+        self.sleep_until(self.clock + (CLEANUP_NS if self.fault == "late_response" else 1000))
+        evidence["engine_response_ns"] = self.clock
+        evidence["engine_response_status"] = 204
         self.killed = True
+        self.termination_event.set()
 
     def observe(self, deadline):
         self.calls.append("observe")
+        if self.fault in ("blocked_observe", "late_wake") and not self.killed:
+            self.sleep_until(CASE_NS + (1 if self.fault == "late_wake" else 0))
+            if not self.termination_event.wait(1):
+                raise EvidenceError("blocked observation did not observe termination")
+            raise EvidenceError("observation blocked through deadline")
         done = self.killed or (self.released and self.case == "P01" and self.fault != "timeout")
         out, err = EXPECTED_OUTPUT[self.case] if done and self.released else (b"", b"")
         if self.fault == "overflow" and self.released:
@@ -535,7 +744,9 @@ class SyntheticTests(unittest.TestCase):
         receipt = run_case(backend, "P02")
         self.assertEqual(backend.calls.count("release"), 1)
         self.assertEqual(backend.calls.count("terminate"), 1)
-        self.assertEqual(receipt["termination_ns"], CASE_NS)
+        self.assertEqual(receipt["deadline_ns"], CASE_NS)
+        self.assertEqual(receipt["termination_ns"], CASE_NS + 1000)
+        self.assertEqual(receipt["termination"]["engine_response_ns"], CASE_NS + 2000)
         self.assertEqual(receipt["cleanup"]["identity"], backend.identity)
         self.assertEqual(receipt["engine_exit"], 137)
         self.assertEqual(receipt["reason"], "activation and runner unverified")
@@ -552,7 +763,7 @@ class SyntheticTests(unittest.TestCase):
         backend = FakeBackend("P01", "timeout")
         receipt = run_case(backend, "P01")
         self.assertEqual(receipt["reason"], "P01 deadline expired")
-        self.assertEqual(receipt["termination_ns"], CASE_NS)
+        self.assertGreaterEqual(receipt["termination_ns"], CASE_NS)
         self.assertEqual(backend.calls.count("terminate"), 1)
 
     def test_overflow_preserves_first_failure(self):
@@ -587,6 +798,57 @@ class SyntheticTests(unittest.TestCase):
         receipt = run_case(backend, "P01")
         self.assertEqual(receipt["result"], "EVIDENCE_GAP")
         self.assertEqual(receipt["reason"], "release uncertain")
+        self.assertEqual(backend.calls.count("terminate"), 1)
+
+    def test_blocked_release_and_observation(self):
+        for fault in ("blocked_release", "blocked_observe"):
+            with self.subTest(fault=fault):
+                backend = FakeBackend("P02", fault)
+                receipt = run_case(backend, "P02")
+                self.assertEqual(receipt["termination"]["owner"], "watchdog")
+                self.assertEqual(backend.calls.count("terminate"), 1)
+                self.assertIn("blocked through deadline", receipt["reason"])
+                self.assertEqual(receipt["result"], "EVIDENCE_GAP")
+
+    def test_late_wake_is_gap(self):
+        receipt = run_case(FakeBackend("P02", "late_wake"), "P02")
+        self.assertGreater(receipt["watchdog_wake_ns"], receipt["deadline_ns"])
+        self.assertEqual(receipt["reason"], "watchdog woke after deadline")
+
+    def test_termination_arbitration_is_one_shot(self):
+        backend = FakeBackend("P02")
+        watchdog = DeadlineWatchdog(backend)
+        contenders = threading.Barrier(2, timeout=1)
+        original = watchdog.terminate_once
+
+        def race(owner):
+            contenders.wait()
+            original(owner)
+
+        # Make both independent paths reach the real arbitration point before
+        # either may claim the request. No mocked supervisor state machine.
+        watchdog.terminate_once = race
+        watchdog.arm(CASE_NS)
+        backend.sleep_until(CASE_NS)
+        watchdog.terminate_once("main")
+        self.assertTrue(watchdog.termination_done.wait(1))
+        watchdog.stop()
+        self.assertEqual(backend.calls.count("terminate"), 1)
+        self.assertIn(watchdog.termination["owner"], ("main", "watchdog"))
+
+    def test_missing_send_is_not_request_evidence(self):
+        backend = FakeBackend("P02", "missing_send")
+        receipt = run_case(backend, "P02")
+        self.assertIsNone(receipt["termination_ns"])
+        self.assertEqual(receipt["result"], "EVIDENCE_GAP")
+        self.assertEqual(backend.calls.count("terminate"), 1)
+
+    def test_late_engine_response_does_not_extend_cleanup_budget(self):
+        backend = FakeBackend("P02", "late_response")
+        receipt = run_case(backend, "P02")
+        self.assertGreater(receipt["termination"]["engine_response_ns"], CASE_NS + CLEANUP_NS)
+        self.assertIsNone(receipt["cleanup"])
+        self.assertEqual(receipt["result"], "EVIDENCE_GAP")
         self.assertEqual(backend.calls.count("terminate"), 1)
 
 
