@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "status": "NOT_ADMITTED",
+  "runner": null,
+  "image": null,
+  "source_sha256": null,
+  "sdk_revision": null,
+  "elf_sha256": null,
+  "config_sha256": null,
+  "dependency_inventory_sha256": null,
+  "inputs_sha256": null,
+  "guard_sha256": null,
+  "policy_sha256": null,
+  "approval": null,
+  "attempt_limit": null,
+  "wall_ms": null,
+  "resource_limits": null
+}
