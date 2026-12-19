@@ -22,6 +22,50 @@ REPO, ROOT = "owner/repo", "repos/owner/repo/pulls/12"
 
 
 class SelectorTests(unittest.TestCase):
+    W1_ROOT = "tests/espidf_http_client_w1/"
+    W1_PATHS = (
+        ".github/workflows/gatea-d2-ci-w1.yml",
+        *("tests/espidf_http_client_w1/" + path for path in ("README.md", "CMakeLists.txt", "sdkconfig.defaults",
+                                    "main/CMakeLists.txt", "main/witness.c", "supervise.py",
+                                    "test_receipts.py", "subject-policy.json")),
+    )
+
+    def test_w1_exact_reservation(self):
+        off = dict.fromkeys(scope.SUITES, False)
+        self.assertEqual(scope.W1_RESERVED_PATHS, frozenset(self.W1_PATHS))
+        self.assertEqual(scope.classify(self.W1_PATHS), off)
+        for path in self.W1_PATHS:
+            with self.subTest(path=path):
+                self.assertEqual(scope.classify([path]), off)
+
+    def test_w1_neighbors_and_suffixes_select_all(self):
+        on = dict.fromkeys(scope.SUITES, True)
+        for path in (*[name + ".bak" for name in self.W1_PATHS],
+                     self.W1_ROOT + "main/runtime.c", self.W1_ROOT + "extra.py",
+                     self.W1_ROOT.rstrip("/"), ".github/workflows/gatea-d2-ci-w1-extra.yml"):
+            with self.subTest(path=path):
+                self.assertEqual(scope.classify([path]), on)
+                self.assertEqual(scope.classify([*self.W1_PATHS, path]), on)
+
+    def test_w1_mixed_routes_and_rename_sources_preserve_union(self):
+        routes = (("components/a/source.cpp", "compile"),
+                  ("firmware/a/main.cpp", "compile"),
+                  ("tests/espidf_probe/main/probe.c", "compile"),
+                  ("tests/espidf_dns_probe/main/probe.c", "dns"),
+                  ("tests/espidf_linux_probe/main/probe.c", "callback"),
+                  (self.W1_ROOT + "main/unknown.c", None))
+        for path, suite in routes:
+            expected = {key: suite is None or key == suite for key in scope.SUITES}
+            with self.subTest(path=path):
+                self.assertEqual(scope.classify([*self.W1_PATHS, path]), expected)
+                for reserved in self.W1_PATHS:
+                    for old, new in ((path, reserved), (reserved, path)):
+                        changed = scope.changed_paths([dict(status="renamed", filename=new,
+                                                            previous_filename=old)])
+                        self.assertEqual(scope.classify(changed), expected)
+        self.assertEqual(scope.classify([*self.W1_PATHS, *[path for path, suite in routes if suite]]),
+                         dict.fromkeys(scope.SUITES, True))
+
     CI1_ROOT = "tests/espidf_http_client_integration_gatea_d2/"
     CI1_PATHS = (
         CI1_ROOT + "README.md",
