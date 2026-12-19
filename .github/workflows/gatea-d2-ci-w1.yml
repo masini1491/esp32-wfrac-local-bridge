@@ -63,7 +63,7 @@ jobs:
           for symbol in app_main esp_http_client_perform esp_http_client_cleanup http_parser_execute esp_event_loop_create_default esp_event_post esp_event_post_to esp_event_loop_run __wrap_esp_event_post; do
             grep -E " [Tt] ${symbol}$" build-w1/defined-symbols.txt
           done
-          for object in witness.c.obj esp_http_client.c.obj http_parser.c.obj default_event_loop.c.obj esp_event.c.obj; do
+          for object in witness.c.o esp_http_client.c.o http_parser.c.o default_event_loop.c.o esp_event.c.o; do
             grep -m 1 -F "$object" "$map"
           done
           echo 'W1 build/link only; W01-W05 runtime NOT_RUN'
