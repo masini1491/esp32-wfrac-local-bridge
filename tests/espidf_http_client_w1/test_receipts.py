@@ -10,6 +10,16 @@ FIELDS = set("connects writes reads parsed expired late_read_index io_after_expi
              "old_before_fence disconnects generation_at_fence reuse_allowed generation "
              "posts_queued pending_before_fence".split())
 FLAGS = set("parsed expired retired published sentinel normal clock_ok full_queue early_blocked reuse_allowed".split())
+W05_ORDER = ("a_producer_order", "early_order", "drain_order", "retire_order", "b_admit_order",
+             "b_request_order", "b_publish_order")
+W05_EXPECTED = dict(a_identity=1, a_requests=1, b_identity=2, b_early_requests=0,
+                    b_early_io=0, b_early_publish=0, b_early_sentinel=1,
+                    b_requests=1, b_connects=1, b_writes=1, b_reads=2, b_closes=1,
+                    b_destroys=1, b_publishes=1, b_request_line=1, b_parsed=1, b_retired=1,
+                    b_normal=1, a_unchanged=1, b_duplicate_denied=1, b_disconnects=1,
+                    a_status=200, b_status=201, b_first_close=0, b_cleanup=0,
+                    a_body_code=0x4f4b, b_body_code=0x4221)
+W05_FIELDS = set(W05_EXPECTED) | set(W05_ORDER) | {"b_posts", "b_drained"}
 
 
 def unique_object(pairs):
@@ -43,9 +53,10 @@ def validate(raw):
             if set(row) != {"case", "type", "result"} or row["result"] != "PASS":
                 raise ValueError("non-passing or ambiguous verdict")
         else:
-            if set(row) != FIELDS | {"case", "type"}:
+            fields = FIELDS | (W05_FIELDS if row["case"] == "W05" else set())
+            if set(row) != fields | {"case", "type"}:
                 raise ValueError("missing or unexpected observation")
-            if any(type(row[k]) is not int or not -1 <= row[k] <= 100000 for k in FIELDS):
+            if any(type(row[k]) is not int or not -1 <= row[k] <= 100000 for k in fields):
                 raise ValueError("invalid observation type or range")
             if any(row[k] not in (0, 1) for k in FLAGS):
                 raise ValueError("invalid flag")
@@ -77,6 +88,13 @@ def validate(raw):
                   and o["disconnects"] == 1 and o["old_before_fence"] > 0
                   and o["old_before_fence"] == o["posts_queued"] == o["pending_before_fence"]):
             raise ValueError("missing old-event fence or unexpected queue pressure")
+        if case == "W05":
+            if any(o[k] != v for k, v in W05_EXPECTED.items()):
+                raise ValueError("inconsistent W05 two-attempt evidence")
+            if tuple(o[k] for k in W05_ORDER) != tuple(range(1, len(W05_ORDER) + 1)):
+                raise ValueError("missing or misordered W05 retirement/admission evidence")
+            if not 0 < o["b_posts"] == o["b_drained"]:
+                raise ValueError("missing B event drain")
     return True
 
 
@@ -96,6 +114,9 @@ def synthetic():
                  generation=2 if case == "W05" else 1, generation_at_fence=1,
                  old_before_fence=0 if case == "W03" else 8, disconnects=int(case != "W03"),
                  posts_queued=0 if case == "W03" else 8, pending_before_fence=0 if case == "W03" else 8)
+        if case == "W05":
+            o.update(W05_EXPECTED, b_posts=8, b_drained=8)
+            o.update(zip(W05_ORDER, range(1, len(W05_ORDER) + 1)))
         rows.extend([dict(type="verdict", case=case, result="PASS"),
                      dict(type="observation", case=case, **o)])
     return rows
@@ -108,6 +129,29 @@ def encode(rows):
 class ReceiptTests(unittest.TestCase):
     def test_complete(self):
         self.assertTrue(validate(encode(synthetic())))
+
+    def test_w05_missing_two_attempt_evidence(self):
+        # The historical generation-only receipt is no longer sufficient.
+        for field in sorted(W05_FIELDS):
+            rows = synthetic()
+            del rows[9][field]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                validate(encode(rows))
+
+    def test_w05_negative_two_attempt_evidence(self):
+        mutations = [(key, value + 1) for key, value in W05_EXPECTED.items()]
+        mutations.extend((key, 0) for key in W05_ORDER)
+        mutations.extend((key, value) for key, value in (
+            ("b_requests", 0), ("b_connects", 0), ("b_writes", 0), ("b_reads", 0),
+            ("b_publishes", 0), ("b_publishes", 2), ("b_status", 200),
+            ("b_body_code", 0x4f4b), ("a_body_code", 0x4221), ("b_identity", 1),
+            ("b_admit_order", 2), ("b_request_order", 3), ("b_publish_order", 4),
+            ("b_posts", 0), ("b_drained", 0), ("b_drained", 7)))
+        for field, value in mutations:
+            rows = synthetic()
+            rows[9][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                validate(encode(rows))
 
     def test_wrong_missing_duplicate(self):
         for mutation in (lambda rows: rows.pop(), lambda rows: rows.append(rows[0]),
