@@ -2,9 +2,14 @@
 
 > Current Hot coordination only. Completed work is preserved in Git/PR history. Do not append historical closure narratives here.
 
-## Hot
+## Sole Hot — P2-R-W1-CI0 — exact-path routing for future W1 candidate
 
-**EMPTY.** No implementation or diagnostic execution admitted.
+User authorized this selector-only implementation, local offline verification, one same-repository Draft PR and normal automatic PR CI, not merge. Planning baseline `69ca516a939fb8f883e45b443a0fbf7b04648226`; shared Playbook exact `07cae5281021e27b62d4d5efc59d76e81e2367e7`. Executor: Codex (Windows native recommended; previously verified WSL CLI may be used for ordinary Git/Python only). No W1 or other SDK runtime admission.
+
+- Candidate change allowlist: `tools/ci_scope.py` and `tests/ci_scope/test_ci_scope.py` only. Add an exact-name reservation for future W1-CI files below so a W1-only diff does not trigger existing SDK DNS/callback/compile suites. This is routing only, not authorization to create any reserved file or an exemption from independent workflow/security review. No directory prefix, wildcard, renamed-source suppression, or special-case early return for a mixed diff.
+- Exact future path reservation (do not create in CI0): `.github/workflows/gatea-d2-ci-w1.yml`, and under `tests/espidf_http_client_w1/` only `README.md`, `CMakeLists.txt`, `sdkconfig.defaults`, `main/CMakeLists.txt`, `main/witness.c`, `supervise.py`, `test_receipts.py`, `subject-policy.json`. Any unreserved file retains existing routing; a later allowlist expansion requires separate review. Existing full-selection/permission/protected-workflow behavior stays unchanged.
+- Offline regressions: reserved exact paths alone select no existing SDK suites; neighbors/suffixes/unrecognized files still select all; mixed with ordinary production/firmware paths or existing DNS/callback/probe paths preserves their selection (union); renamed-file sources count in both directions. Use existing selector test runner (`python -B -m unittest discover -s tests/ci_scope -p 'test_*.py'`), `git diff --check`, exact two-file scope, then open Draft PR. Verify normal automatic Host CI and SDK scope/result; compile/DNS/callback jobs must be SKIPPED / NOT_RUN. Report candidate/base/test-merge SHAs, observed raw pass counts and run/job URLs; stop on unexpected runtime selection or incomplete evidence.
+- Do not change workflows, fixture/production code, TASKS/BACKLOG, or permissions on the candidate branch. No manual dispatch, CI full label, W1/A3, SDK runtime, real network/hardware test, merge, cleanup, or next Hot. W1-CI execution design remains Cold; A3 0/1 unchanged.
 
 Latest closure: CI7-D1-R1, [PR #46](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/46), merged `f78fc47ba328f36acf17f8bbe9e1a1f679b93425`. The reviewed PR test merge was `7044fcf7376e4198bd3dad5751826ed9e0b301ff`; the merged content was unchanged. [Main Host 50310071669](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/50310071669/job/155185790592) verified the merged SHA: D02 and C09 PASS, backend deadline 17/17, and 157/157 retained cases. Scope: Host-only regression, no product change; SDK compile/DNS/callback NOT_RUN for this PR. CI7-D production wiring and W1 execution remain Cold / NOT_ADMITTED; P2-B2-P1 unchanged. Prior closure details remain in Git/PR history.
 
