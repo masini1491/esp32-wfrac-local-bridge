@@ -18,7 +18,9 @@ python -m unittest tests.host.test_validate_contracts
 
 本地開發驗證需要 Python 3、支援 C++17 的 MSYS2 UCRT64 GCC/G++ 與 ESP-IDF v6.0.2；ESP32-C6 為 primary target，ESP32-C3 為 compatibility target。Windows interactive/local development 使用 PowerShell 7（`pwsh`、`PSEdition Core`）；Windows PowerShell 5.1（`powershell.exe`）不屬正式 PowerShell validation runtime。這不取代既有 Python/C++/ESP-IDF tooling，也不要求 GitHub Actions 改用 Windows。
 
-獨立的 [ESP-IDF compile/link workflow](.github/workflows/esp-idf-compile.yml) 使用官方 `espressif/idf:v6.0.2` image，在相關 `main` push／PR 持續編譯 `idf_compile_smoke` 與 default-inert `wfrac_bootstrap_probe`，各涵蓋 ESP32-C6／ESP32-C3；亦可手動觸發。現行 matrix 為六格：四格 default gates 加上 WebUI-enabled bootstrap probe 的 C6／C3 full-link；此 gate 只提供遠端 compile/link evidence，不執行 firmware、flash、Wi-Fi 或 WF-RAC request。歷史 [四格 run](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/37220534600) 僅代表當時的四格範圍；既有 Python／host C++ CI 保持獨立。
+獨立的 [ESP-IDF compile/link workflow](.github/workflows/esp-idf-compile.yml) 使用官方 `espressif/idf:v6.0.2` image，針對 PR 的完整變更路徑選擇 SDK suites；手動 full 驗證需另行授權。選取 compile 時，`idf_compile_smoke` 與 default-inert `wfrac_bootstrap_probe` 涵蓋 ESP32-C6／ESP32-C3。現行 matrix 為六格：四格 default gates 加上 WebUI-enabled bootstrap probe 的 C6／C3 full-link；此 gate 只提供遠端 compile/link evidence，不執行 firmware、flash、Wi-Fi 或 WF-RAC request。歷史 [四格 run](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/37220534600) 僅代表當時的四格範圍；既有 Python／host C++ CI 保持獨立。
+
+本輪首測板為 ESP32-C3 Super Mini，專案 primary target 維持 ESP32-C6，ESP32-C3 維持 compatibility target。獨立的 [C3 離線 W01/W05 診斷包](firmware/wfrac_c3_offline_probe/README.md) 使用記憶體合成 transport，限 ESP32-C3 的編譯與封裝 ZIP 已驗收；交付與固定 build 證據見 [PR #53](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/53) 及 [C3 CI run 50702222613](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/50702222613)。W01/W05 實跑、刷機、實機與網路均為 NOT_RUN。C3 專用編譯封裝由另一支 PR-only workflow 執行，與既有 bootstrap WebUI probe 分開。主線 [Host CI run 50703068976](https://github.com/masini1491/esp32-wfrac-local-bridge/actions/runs/50703068976) 在 `6d633f68c15ba10e397d5bc57623111e70c163fb` 通過，未執行 C3 重編或板測。
 
 ## 專案狀態
 
@@ -63,16 +65,16 @@ AI 產生的程式、研究整理與設計建議不會直接視為完成品；�
 
 ### 專案規模
 
-以下統計 Git revision `7604a577b5b7c4aee2f8a3e1883471e86c1a908d` 的 tracked blobs，以 Python `bytes.splitlines()` 計算 physical lines：
+以下統計 Git revision `6d633f68c15ba10e397d5bc57623111e70c163fb` 的 tracked blobs，以 Python `bytes.splitlines()` 計算 physical lines：
 
 | 分類 | Physical lines |
 | --- | ---: |
-| Firmware（components、firmware、idf_compile_smoke） | 6164 |
-| 開發／驗證工具（tools、tests、.github/workflows） | 14056 |
-| Machine-readable protocol/spec contracts（specs） | 440 |
-| 技術文件（README、AGENTS、docs） | 1123 |
+| Firmware（components、firmware、idf_compile_smoke） | 8157 |
+| 開發／驗證工具（tools、tests、.github/workflows） | 20348 |
+| Machine-readable protocol/spec contracts（specs） | 521 |
+| 技術文件（README、AGENTS、docs） | 1209 |
 | 其他必要 tracked project files（.gitignore、.gitattributes） | 33 |
-| **合計** | **21816** |
+| **合計** | **30268** |
 
 以 `git ls-tree -r --name-only <revision>` 列出路徑，分別用 `git show <revision>:<path>` 取得 blob；按表列路徑前綴分類並累計 `len(blob.splitlines())`。此 snapshot 包含空白與註解，排除 TASKS／BACKLOG coordination、evidence staging、未列分類及未追蹤的 dependencies、build／cache 與 generated artifacts。後續 revision 應重新計算。Firmware 包含 portable components、ESP-IDF adapters 與 diagnostic source，不代表已完成 network runtime 或 hardware validation。
 
