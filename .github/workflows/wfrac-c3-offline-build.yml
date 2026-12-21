@@ -1,0 +1,94 @@
+name: C3 offline diagnostic build only
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/wfrac-c3-offline-build.yml'
+      - 'firmware/wfrac_c3_offline_probe/CMakeLists.txt'
+      - 'firmware/wfrac_c3_offline_probe/sdkconfig.defaults'
+      - 'firmware/wfrac_c3_offline_probe/main/CMakeLists.txt'
+      - 'firmware/wfrac_c3_offline_probe/main/witness.c'
+      - 'firmware/wfrac_c3_offline_probe/README.md'
+
+permissions:
+  contents: read
+
+jobs:
+  c3-build:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: espressif/idf:v6.0.2
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout PR test merge
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and inspect C3 (no execution)
+        run: |
+          set -euo pipefail
+          git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD | grep -Fx "$GITHUB_SHA"
+          . "$IDF_PATH/export.sh"
+          test "$(idf.py --version)" = 'ESP-IDF v6.0.2'
+          test "$(git -C "$IDF_PATH" rev-parse HEAD)" = '7101770dc6db2667b3c477cc31365dd1acd6db4e'
+          idf.py -C firmware/wfrac_c3_offline_probe -B "$GITHUB_WORKSPACE/build-c3-offline" -D IDF_TARGET=esp32c3 build
+          for setting in CONFIG_IDF_TARGET_ESP32C3=y CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT=y CONFIG_ESP_HTTP_CLIENT_EVENT_POST_TIMEOUT=50 CONFIG_ESP_SYSTEM_EVENT_QUEUE_SIZE=32 CONFIG_FREERTOS_HZ=1000; do
+            grep -Fx "$setting" build-c3-offline/sdkconfig
+          done
+          elf=build-c3-offline/wfrac_c3_offline_probe.elf
+          riscv32-esp-elf-readelf -h "$elf" | grep -E 'Machine:.*RISC-V'
+          riscv32-esp-elf-nm --defined-only "$elf" > build-c3-offline/symbols.txt
+          for symbol in app_main esp_http_client_perform esp_http_client_cleanup http_parser_execute esp_event_loop_create_default esp_event_post esp_event_post_to __wrap_esp_event_post; do
+            grep -E " [Tt] ${symbol}$" build-c3-offline/symbols.txt
+          done
+          for object in witness.c.o esp_http_client.c.o http_parser.c.o default_event_loop.c.o; do
+            grep -m 1 -F "$object" build-c3-offline/wfrac_c3_offline_probe.map
+          done
+      - name: Package exact build outputs
+        run: |
+          set -euo pipefail
+          python -B - <<'PY'
+          import hashlib, json, os, pathlib, shutil
+          build = pathlib.Path('build-c3-offline').resolve(strict=True)
+          dest = pathlib.Path('c3-offline-package')
+          dest.mkdir(exist_ok=False)
+          metadata = json.loads((build / 'flasher_args.json').read_text())
+          mapping = metadata.get('flash_files')
+          if not isinstance(mapping, dict) or len(mapping) != 3:
+              raise SystemExit('expected exactly three generated flash images')
+          expected = {'bootloader/bootloader.bin', 'partition_table/partition-table.bin', 'wfrac_c3_offline_probe.bin'}
+          if set(mapping.values()) != expected or any(not isinstance(k, str) or not k.startswith('0x') for k in mapping):
+              raise SystemExit('unexpected generated flash image inventory')
+          selected = expected | {'flasher_args.json', 'flash_args', 'sdkconfig'}
+          for name in sorted(selected):
+              source = (build / name).resolve(strict=True)
+              if not source.is_relative_to(build) or not source.is_file() or source.stat().st_size > 16 * 1024 * 1024:
+                  raise SystemExit('invalid build artifact')
+              target = dest / name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copyfile(source, target)
+              if source.read_bytes() != target.read_bytes():
+                  raise SystemExit('copy mismatch')
+          args = (dest / 'flash_args').read_text()
+          if any(name not in args for name in expected):
+              raise SystemExit('flash_args does not reference every image')
+          version = {'target': 'esp32c3', 'idf': 'v6.0.2', 'idf_revision': '7101770dc6db2667b3c477cc31365dd1acd6db4e', 'tested_sha': os.environ['GITHUB_SHA'], 'flash_files': mapping}
+          (dest / 'version.json').write_text(json.dumps(version, indent=2, sort_keys=True) + '\n')
+          files = sorted(p for p in dest.rglob('*') if p.is_file())
+          manifest = ''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.relative_to(dest).as_posix() + '\n' for p in files)
+          (dest / 'SHA256SUMS').write_text(manifest)
+          print(manifest, end='')
+          PY
+          (cd c3-offline-package && sha256sum -c SHA256SUMS)
+      - name: Upload bounded package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: wfrac-c3-offline-${{ github.sha }}
+          path: c3-offline-package/
+          if-no-files-found: error
+          retention-days: 7
