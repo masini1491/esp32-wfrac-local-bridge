@@ -22,6 +22,32 @@ REPO, ROOT = "owner/repo", "repos/owner/repo/pulls/12"
 
 
 class SelectorTests(unittest.TestCase):
+    def test_c3_offline_exact_routes_and_renames(self):
+        paths = {
+            ".github/workflows/wfrac-c3-offline-build.yml",
+            "firmware/wfrac_c3_offline_probe/CMakeLists.txt",
+            "firmware/wfrac_c3_offline_probe/sdkconfig.defaults",
+            "firmware/wfrac_c3_offline_probe/main/CMakeLists.txt",
+            "firmware/wfrac_c3_offline_probe/main/witness.c",
+            "firmware/wfrac_c3_offline_probe/README.md",
+        }
+        self.assertEqual(scope.C3_OFFLINE_PATHS, paths)
+        off = dict.fromkeys(scope.SUITES, False)
+        for path in paths:
+            self.assertEqual(scope.classify([path]), off)
+        self.assertEqual(scope.classify([*paths, "tools/ci_scope.py", "tests/ci_scope/test_ci_scope.py"]), off)
+        for other, suite in (("firmware/wfrac_c3_offline_probe/extra.c", "compile"),
+                             ("tests/espidf_dns_probe/x", "dns"),
+                             ("tests/espidf_linux_probe/x", "callback"),
+                             ("components/x", "compile"),
+                             (".github/workflows/wfrac-c3-offline-build-extra.yml", None)):
+            expected = {key: suite is None or key == suite for key in scope.SUITES}
+            self.assertEqual(scope.classify([*paths, other]), expected)
+            for exact in paths:
+                for old, new in ((exact, other), (other, exact)):
+                    changed = scope.changed_paths([dict(status="renamed", filename=new, previous_filename=old)])
+                    self.assertEqual(scope.classify(changed), expected)
+
     W1_ROOT = "tests/espidf_http_client_w1/"
     W1_PATHS = (
         ".github/workflows/gatea-d2-ci-w1.yml",

@@ -18,6 +18,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 SUITES = {"dns": "linux-dns", "callback": "linux-callback", "compile": "compile"}
+C3_OFFLINE_PATHS = frozenset({
+    ".github/workflows/wfrac-c3-offline-build.yml",
+    "firmware/wfrac_c3_offline_probe/CMakeLists.txt",
+    "firmware/wfrac_c3_offline_probe/sdkconfig.defaults",
+    "firmware/wfrac_c3_offline_probe/main/CMakeLists.txt",
+    "firmware/wfrac_c3_offline_probe/main/witness.c",
+    "firmware/wfrac_c3_offline_probe/README.md",
+})
 WORKFLOWS = (".github/workflows/esp-idf-compile.yml",
              ".github/workflows/validate-contracts.yml")
 PREFLIGHT_WORKFLOW = ".github/workflows/gatea-d2-ci-preflight.yml"
@@ -88,6 +96,8 @@ def classify(paths):
     selected = {key: False for key in SUITES}
     for raw in paths:
         path = valid_path(raw)
+        if path in C3_OFFLINE_PATHS:
+            continue
         if path.startswith("tests/espidf_dns_probe/"):
             selected["dns"] = True
         elif path.startswith("tests/espidf_linux_probe/"):
