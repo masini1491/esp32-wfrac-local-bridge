@@ -2,9 +2,19 @@
 
 > Current Hot coordination only. Completed work is preserved in Git/PR history. Do not append historical closure narratives here.
 
-## Queue status: EMPTY
+## Sole Hot — WFRAC-HTTP-FRAMING-001 — Synthetic HTTP response-completeness witness
 
-No admitted Hot work. The [C3 offline flash package](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/53) is available as build/package evidence only. ESP32-C3 Super Mini board identity and flash capacity confirmation, flashing, and W01/W05 serial runtime validation remain NOT_RUN and require separate authorization. C6 is outside this first hardware slice.
+**Status:** ADMITTED FOR BOUNDED TEST DESIGN / candidate preparation only; launch, exact implementation-file allowlist and any build/CI require separate authorization. No production defect or WF-RAC device behavior is established.
+
+- **Decision value:** Determine whether the pinned ESP-IDF HTTP client distinguishes complete responses delimited by connection closure from truncated length/chunk-framed responses, without weakening timeout, publication or cleanup contracts. The existing W01/W05 fixtures use Content-Length; preserve those fixtures, receipts and the existing C3 flash package.
+- **Independent implementation authority:** [RFC 9112 §6.3 and §8](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3); ESP-IDF v6.0.2 `7101770dc6db2667b3c477cc31365dd1acd6db4e` [header handling](https://github.com/espressif/esp-idf/blob/7101770dc6db2667b3c477cc31365dd1acd6db4e/components/esp_http_client/esp_http_client.c#L1643-L1650) and [perform completion](https://github.com/espressif/esp-idf/blob/7101770dc6db2667b3c477cc31365dd1acd6db4e/components/esp_http_client/esp_http_client.c#L1552-L1599). No third-party GPL implementation, translation, derivative code or fixtures; independently author inputs and record source/license provenance. Project license remains TBD.
+- **Six cases:** exact Content-Length; complete chunked with terminating chunk; response delimited by orderly EOF without length or transfer coding; truncated Content-Length; truncated chunked; timeout before completion. Use deterministic synthetic in-memory bytes, distinct request/response sentinels and explicit EOF versus timeout. Record raw SDK status, body/event evidence, completion/cleanup, and deadline classification; do not equate raw SDK error or clean EOF with complete application JSON. For close-delimited responses, distinguish protocol framing from application integrity; network interruption cannot in general be ruled out from EOF alone. No blanket success conversion, partial/late publication, extra sends, TLS weakening or scheme fallback.
+- **Candidate gate:** identify exact SDK test seam and propose a standalone test-only fixture, preserving existing W01/W05 source, production adapter, protocol and generated contracts. Before editing, obtain exact file allowlist; before actual SDK execution, establish approved inert target and independent safety/evidence controls. Pure host/static results are not SDK-runtime acceptance. If equivalent coverage exists, report and stop without implementation. If safe test seam cannot be established, record EVIDENCE_GAP and stop. No live sockets, real network, hardware, WSL/A3, runner preflight or manual dispatch. Existing W1/Gate A/B, attempt accounting and reserved budgets unchanged.
+- **Acceptance for this planning stage:** pinned source references, six distinct case contracts, exact proposed paths, classification/negative controls and independent evidence plan. Candidate build/flash/runtime remain NOT_RUN until separately admitted. No merge or production change.
+
+## Other work remains parked
+
+The [C3 offline flash package](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/53) is available as build/package evidence only. ESP32-C3 Super Mini board identity and flash capacity confirmation, flashing, and W01/W05 serial runtime validation remain NOT_RUN and require separate authorization. C6 is outside this first hardware slice.
 
 The [CI4 Linux runner route](https://github.com/masini1491/esp32-wfrac-local-bridge/pull/51) was retired without acceptance. P01/P02 and W1 runtime are not admitted or run; Gate A remains PENDING/UNPROVEN.
 
