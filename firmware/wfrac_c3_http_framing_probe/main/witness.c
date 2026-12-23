@@ -45,9 +45,10 @@ typedef struct {
     unsigned ticks, publishes;
     int first_close, perform, close_api, cleanup, destroy, status, caller_status;
     int64_t content_length;
-    uint64_t start, elapsed;
+    uint64_t start, elapsed, publication_elapsed;
     bool sdk_complete, sdk_chunked, clock_ok, overflow, request_ok, drained, retired;
     bool event_mismatch, expired, exact_body, eligible;
+    const char *publication_reason;
     char staging[CAPACITY], caller[CAPACITY];
 } attempt_t;
 static attempt_t slots[6];
@@ -227,6 +228,27 @@ static bool run_case(unsigned index)
         if (a->cleanup==ESP_OK && a->destroys==0) a->destroy=esp_transport_destroy(t);
         a->retired=a->cleanup==ESP_OK && a->destroy==ESP_OK && a->destroys==1 && a->closes==1;
     }
+    if (a->retired) {
+        if (esp_event_loop_delete_default()!=ESP_OK) a->retired=false;
+        else {
+            vSemaphoreDelete(a->fence);
+            a->fence=NULL;
+        }
+    }
+    uint64_t publication_time=0;
+    a->publication_reason="admitted";
+    if (!a->retired) a->publication_reason="retirement_incomplete";
+    else if (!now_ms(&publication_time)) { a->clock_ok=false; a->publication_reason="clock_failure"; }
+    else if (publication_time<a->start || publication_time-a->start<a->elapsed) {
+        a->clock_ok=false;
+        a->publication_reason="clock_regression";
+    } else {
+        a->publication_elapsed=publication_time-a->start;
+        if (a->publication_elapsed>=BUDGET_MS || a->ticks>=BUDGET_MS) {
+            a->expired=true;
+            a->publication_reason="deadline";
+        }
+    }
     a->exact_body=!a->overflow && a->bytes==strlen(a->fixture->body) &&
                   memcmp(a->staging,a->fixture->body,a->bytes)==0;
     bool common=a->retired && a->clock_ok && a->request_ok && a->connects==1 && a->writes==1 &&
@@ -236,6 +258,7 @@ static bool run_case(unsigned index)
     a->eligible=common && framing && !a->expired && (index==2 || a->eof==0);
     publish(a);
     bool duplicate_denied=!publish(a);
+    printf("FRAMING_ADMISSION perform_ms=%" PRIu64 " publication_ms=%" PRIu64 " reason=%s\n",a->elapsed,a->publication_elapsed,a->publication_reason);
     bool sentinel=a->caller_status==999;
     for(size_t i=0;i<CAPACITY;++i) sentinel=sentinel && a->caller[i]==0x5a;
     bool published=a->publishes==1 && a->caller_status==200 && !memcmp(a->caller,a->fixture->body,a->bytes);
@@ -255,8 +278,7 @@ static bool run_case(unsigned index)
     printf(" eof=%u timeout=%u finish=%u errors=%u disconnect=%u closes=%u first_close=%d close_api=%d cleanup=%d destroy=%d destroys=%u queued=%u delivered=%u post_errors=%u drained=%u retired=%u ticks=%u elapsed=%" PRIu64 " expired=%u denied=%u clock_ok=%u connects=%u writes=%u reads=%u request_ok=%u published=%u sentinel=%u duplicate_denied=%u result=%s\n",
            a->eof,a->timeouts,a->finishes,a->errors,a->disconnects,a->closes,a->first_close,a->close_api,a->cleanup,a->destroy,a->destroys,a->queued,a->delivered,a->post_errors,(unsigned)a->drained,(unsigned)a->retired,a->ticks,a->elapsed,(unsigned)a->expired,a->denied,(unsigned)a->clock_ok,a->connects,a->writes,a->reads,(unsigned)a->request_ok,a->publishes,(unsigned)sentinel,(unsigned)duplicate_denied,pass?"PASS":gap?"COMPATIBILITY_GAP":a->retired?"FAIL":"EVIDENCE_GAP");
     if (!a->retired) return false;
-    if (esp_event_loop_delete_default()!=ESP_OK) { a->retired=false; return false; }
-    vSemaphoreDelete(a->fence);
+
     return pass || gap;
 }
 void app_main(void)
