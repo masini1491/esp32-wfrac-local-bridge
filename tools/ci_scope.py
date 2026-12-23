@@ -26,6 +26,14 @@ C3_OFFLINE_PATHS = frozenset({
     "firmware/wfrac_c3_offline_probe/main/witness.c",
     "firmware/wfrac_c3_offline_probe/README.md",
 })
+C3_FRAMING_PATHS = frozenset({
+    ".github/workflows/wfrac-c3-http-framing-build.yml",
+    "firmware/wfrac_c3_http_framing_probe/CMakeLists.txt",
+    "firmware/wfrac_c3_http_framing_probe/sdkconfig.defaults",
+    "firmware/wfrac_c3_http_framing_probe/main/CMakeLists.txt",
+    "firmware/wfrac_c3_http_framing_probe/main/witness.c",
+    "firmware/wfrac_c3_http_framing_probe/README.md",
+})
 WORKFLOWS = (".github/workflows/esp-idf-compile.yml",
              ".github/workflows/validate-contracts.yml")
 PREFLIGHT_WORKFLOW = ".github/workflows/gatea-d2-ci-preflight.yml"
@@ -96,7 +104,7 @@ def classify(paths):
     selected = {key: False for key in SUITES}
     for raw in paths:
         path = valid_path(raw)
-        if path in C3_OFFLINE_PATHS:
+        if path in C3_OFFLINE_PATHS or path in C3_FRAMING_PATHS:
             continue
         if path.startswith("tests/espidf_dns_probe/"):
             selected["dns"] = True
